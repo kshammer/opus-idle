@@ -1,5 +1,13 @@
 <script lang="ts">
-  import { FORMS, HALLS, MODES, VOICES, VOICE_ORDER, getFormVoiceSteps } from '../engine/data';
+  import {
+    FORMS,
+    HALLS,
+    MODES,
+    VOICES,
+    VOICE_ORDER,
+    getFormVoiceSteps,
+    getVoiceChair,
+  } from '../engine/data';
   import type { GameState, Metrics } from '../engine/types';
 
   interface Props {
@@ -39,9 +47,20 @@
       {@const unlocked = level >= 1}
       {@const voiceSteps = getFormVoiceSteps(gameState.form, voiceId, currentMeasure)}
       {@const isFlutePoly = voiceId === 'flute' && (metrics.polyrhythmActive || metrics.canonActive)}
+      {@const chair = getVoiceChair(voiceId)}
+      {@const chairEngaged = chair ? metrics.activeChairs.includes(chair.id) : false}
       <div class="voice-row" class:locked={!unlocked}>
         <div class="voice-label">
-          <span class="voice-short">{def.shortName}</span>
+          <span class="voice-name-wrap">
+            <span class="voice-short">{def.shortName}</span>
+            {#if chairEngaged}
+              <span
+                class="chair-pip"
+                title={chair?.name}
+                aria-label={`${chair?.name} active`}
+              ></span>
+            {/if}
+          </span>
           <span class="voice-lvl tabular">{unlocked ? `L${level}` : '—'}</span>
         </div>
         <div class="steps-track">
@@ -105,7 +124,7 @@
 
   .voice-row {
     display: grid;
-    grid-template-columns: 62px 1fr;
+    grid-template-columns: 68px 1fr;
     align-items: center;
     gap: 8px;
   }
@@ -120,6 +139,21 @@
     justify-content: space-between;
     gap: 4px;
     font-size: 0.73rem;
+  }
+
+  .voice-name-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .chair-pip {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background-color: var(--accent);
+    flex-shrink: 0;
   }
 
   .voice-short {

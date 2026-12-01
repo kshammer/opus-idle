@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HALLS } from '../engine/data';
 import { createInitialState } from '../engine/sim';
-import { createOrchestraSynth } from './synth';
+import { createOrchestraSynth, isChairEngaged } from './synth';
 
 function createMockAudioContext(options: { includeSpatial?: boolean } = {}) {
   const includeSpatial = options.includeSpatial ?? true;
@@ -478,5 +478,110 @@ describe('Orchestra Synthesizer', () => {
     // Measure 2 shifts further
     expect(m2Steps).not.toEqual(m0Steps);
     expect(m2Steps).not.toEqual(m1Steps);
+  });
+
+  it('layers Contrabass sawtooth sub-octave, Clarinet square reed, and Celesta 2.756x shimmer only when engaged', async () => {
+    const { MockAudioContext, createdOscillators } = createMockAudioContext();
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    const synth = createOrchestraSynth();
+    await synth.setEnabled(true);
+
+    // 1. Contrabass 16' on Cello step 0 (Strophic and Minimalist Phase)
+    const bassState = createInitialState();
+    bassState.voices.metronome = 0;
+    bassState.voices.cello = 1;
+
+    // Locked / inactive -> 2 cello oscillators only (triangle + sine)
+    synth.triggerStep(0, 0, bassState);
+    expect(createdOscillators).toHaveLength(2);
+    const celloFreq = createdOscillators[0].freq;
+
+    // Unlocked but inactive -> still 2 oscillators
+    bassState.unlockedChairs = ['contrabass'];
+    bassState.activeChairs = [];
+    expect(isChairEngaged(bassState, 'contrabass')).toBe(false);
+    synth.triggerStep(0, 0, bassState);
+    expect(createdOscillators).toHaveLength(4);
+
+    // Engaged -> adds sawtooth sub-octave + sine sub-anchor at celloFreq / 2
+    bassState.activeChairs = ['contrabass'];
+    expect(isChairEngaged(bassState, 'contrabass')).toBe(true);
+    const beforeBass = createdOscillators.length;
+    synth.triggerStep(0, 0, bassState);
+    const bassAdded = createdOscillators.slice(beforeBass);
+    expect(bassAdded).toHaveLength(4);
+    expect(bassAdded[2].type).toBe('sawtooth');
+    expect(bassAdded[2].freq).toBeCloseTo(celloFreq / 2, 6);
+    expect(bassAdded[3].type).toBe('sine');
+    expect(bassAdded[3].freq).toBeCloseTo(celloFreq / 2, 6);
+
+    // Minimalist Phase Cello also layers Contrabass
+    bassState.form = 'minimalist_phase';
+    const beforePhaseBass = createdOscillators.length;
+    synth.triggerStep(3, 0, bassState);
+    const phaseBassAdded = createdOscillators.slice(beforePhaseBass);
+    expect(phaseBassAdded).toHaveLength(4);
+    expect(phaseBassAdded[2].type).toBe('sawtooth');
+
+    // 2. Chalumeau Clarinet on Flute step 0: octave-below square + triangle
+    const reedState = createInitialState();
+    reedState.voices.metronome = 0;
+    reedState.voices.flute = 1;
+    reedState.unlockedChairs = ['clarinet'];
+    reedState.activeChairs = [];
+
+    const beforeFluteOnly = createdOscillators.length;
+    synth.triggerStep(0, 0, reedState);
+    const fluteOnlyOscs = createdOscillators.slice(beforeFluteOnly);
+    expect(fluteOnlyOscs).toHaveLength(1);
+    const fluteFreq = fluteOnlyOscs[0].freq;
+
+    reedState.activeChairs = ['clarinet'];
+    expect(isChairEngaged(reedState, 'clarinet')).toBe(true);
+    const beforeClarinet = createdOscillators.length;
+    synth.triggerStep(0, 0, reedState);
+    const clarinetAdded = createdOscillators.slice(beforeClarinet);
+    expect(clarinetAdded).toHaveLength(3);
+    expect(clarinetAdded[1].type).toBe('square');
+    expect(clarinetAdded[1].freq).toBeCloseTo(fluteFreq / 2, 6);
+    expect(clarinetAdded[2].type).toBe('triangle');
+    expect(clarinetAdded[2].freq).toBeCloseTo(fluteFreq / 2, 6);
+
+    // 3. Celesta Bell-Plate on Harp step 1: triangle fundamental + 2.756x sine overtone
+    const celestaState = createInitialState();
+    celestaState.voices.metronome = 0;
+    celestaState.voices.harp = 1;
+    celestaState.unlockedChairs = ['celesta'];
+    celestaState.activeChairs = ['celesta'];
+    expect(isChairEngaged(celestaState, 'celesta')).toBe(true);
+
+    const beforeCelesta = createdOscillators.length;
+    synth.triggerStep(1, 0, celestaState);
+    const celestaAdded = createdOscillators.slice(beforeCelesta);
+    expect(celestaAdded).toHaveLength(3);
+    const harpFreq = celestaAdded[0].freq;
+    expect(celestaAdded[1].type).toBe('triangle');
+    expect(celestaAdded[1].freq).toBeCloseTo(harpFreq, 6);
+    expect(celestaAdded[2].type).toBe('sine');
+    expect(celestaAdded[2].freq).toBeCloseTo(harpFreq * 2.756, 6);
+
+    // 4. Zero extra oscillators when unlocked & active in state, but parent voice Lv === 0
+    const standbyState = createInitialState();
+    standbyState.voices.metronome = 0;
+    standbyState.voices.cello = 0;
+    standbyState.voices.flute = 0;
+    standbyState.voices.harp = 0;
+    standbyState.unlockedChairs = ['contrabass', 'clarinet', 'celesta'];
+    standbyState.activeChairs = ['contrabass', 'clarinet', 'celesta'];
+    expect(isChairEngaged(standbyState, 'contrabass')).toBe(false);
+    expect(isChairEngaged(standbyState, 'clarinet')).toBe(false);
+    expect(isChairEngaged(standbyState, 'celesta')).toBe(false);
+
+    const beforeStandby = createdOscillators.length;
+    for (let step = 0; step < 16; step++) {
+      synth.triggerStep(step, 0, standbyState);
+    }
+    expect(createdOscillators).toHaveLength(beforeStandby);
   });
 });

@@ -1,6 +1,14 @@
-import { ERAS, FORMS, HALLS, MODES, getFormVoiceSteps } from '../engine/data';
+import { CHAIRS, ERAS, FORMS, HALLS, MODES, getFormVoiceSteps } from '../engine/data';
 import { getEraDef } from '../engine/sim';
-import type { FormId, GameState, HallId, ModeDef, ModeId, VoiceId } from '../engine/types';
+import type {
+  ChairId,
+  FormId,
+  GameState,
+  HallId,
+  ModeDef,
+  ModeId,
+  VoiceId,
+} from '../engine/types';
 
 export interface OrchestraSynth {
   setEnabled(on: boolean): Promise<void>;
@@ -82,6 +90,15 @@ const PHASE_CELLO = [0, 4, 2, 0, 4, 2] as const;
 const PHASE_VIOLIN = [0, 2, 4, 2, 0, 2, 4, 5] as const;
 const PHASE_FLUTE = [4, 6, 7, 6, 4] as const;
 const PHASE_HARP = [2, 4, 7, 9] as const;
+
+export function isChairEngaged(state: GameState, chairId: ChairId): boolean {
+  const def = CHAIRS[chairId];
+  if (!def) return false;
+  const unlocked = Array.isArray(state.unlockedChairs) && state.unlockedChairs.includes(chairId);
+  const active = Array.isArray(state.activeChairs) && state.activeChairs.includes(chairId);
+  const parentLevel = state.voices?.[def.voiceId] ?? 0;
+  return unlocked && active && Number.isFinite(parentLevel) && parentLevel >= 1;
+}
 
 export function createOrchestraSynth(): OrchestraSynth {
   let enabled = false;
@@ -393,6 +410,27 @@ export function createOrchestraSynth(): OrchestraSynth {
           cutoffHz: 420,
           pan: VOICE_PAN.cello,
         });
+        if (isChairEngaged(state, 'contrabass')) {
+          const subFreq = midiToFreq(scaleMidi(mode, degree, -2));
+          playTone({
+            freq: subFreq,
+            type: 'sawtooth',
+            gain: 0.11,
+            attackSec: formId === 'minimalist_phase' ? 0.035 : 0.06,
+            decaySec: stepSec * (decayMult + 1.0),
+            cutoffHz: 320,
+            pan: 0.58,
+          });
+          playTone({
+            freq: subFreq,
+            type: 'sine',
+            gain: 0.14,
+            attackSec: 0.045,
+            decaySec: stepSec * (decayMult + 1.2),
+            cutoffHz: 240,
+            pan: 0.56,
+          });
+        }
       }
 
       // 3. Solo Violin
@@ -430,38 +468,59 @@ export function createOrchestraSynth(): OrchestraSynth {
       if ((voices.flute ?? 0) >= 1 && fluteSteps.includes(s)) {
         const polyrhythm = (voices.violin ?? 0) >= 1 || (voices.cello ?? 0) >= 1;
         let degree: number;
-        let gain = 0.09;
+        let fluteGain = 0.09;
         let decayMult = 3.0;
         if (formId === 'canon') {
           const idx = fluteSteps.indexOf(s) % CANON_SUBJECT.length;
           degree = chordRoot + CANON_SUBJECT[idx];
-          gain = (voices.violin ?? 0) >= 1 ? 0.12 : 0.095;
+          fluteGain = (voices.violin ?? 0) >= 1 ? 0.12 : 0.095;
           decayMult = 2.4;
         } else if (formId === 'passacaglia') {
           const idx = fluteSteps.indexOf(s);
           degree = bar % 2 === 0 ? (s === 4 ? 4 : 6) : (PASSACAGLIA_FLUTE_ODD[idx] ?? 4);
-          gain = 0.1;
+          fluteGain = 0.1;
           decayMult = bar % 2 === 0 ? 4.2 : 2.6;
         } else if (formId === 'minimalist_phase') {
           const idx = fluteSteps.indexOf(s);
           degree = chordRoot + (PHASE_FLUTE[idx] ?? 4);
-          gain = polyrhythm ? 0.11 : 0.09;
+          fluteGain = polyrhythm ? 0.11 : 0.09;
           decayMult = 2.5;
         } else {
           const accentStep = s === 6 || s === 12;
           degree = chordRoot + (s === 0 ? 4 : s === 6 ? 7 : 6);
-          gain = polyrhythm && accentStep ? 0.13 : 0.09;
+          fluteGain = polyrhythm && accentStep ? 0.13 : 0.09;
           decayMult = accentStep ? 3.8 : 3.0;
         }
         playTone({
           freq: midiToFreq(scaleMidi(mode, degree, 1)),
           type: 'sine',
-          gain,
+          gain: fluteGain,
           attackSec: 0.035,
           decaySec: stepSec * decayMult,
           cutoffHz: 2600,
           pan: VOICE_PAN.flute,
         });
+        if (isChairEngaged(state, 'clarinet')) {
+          const reedFreq = midiToFreq(scaleMidi(mode, degree, 0));
+          playTone({
+            freq: reedFreq,
+            type: 'square',
+            gain: Math.min(0.085, fluteGain * 0.72),
+            attackSec: 0.04,
+            decaySec: stepSec * (decayMult + 0.4),
+            cutoffHz: 1050,
+            pan: -0.12,
+          });
+          playTone({
+            freq: reedFreq,
+            type: 'triangle',
+            gain: 0.055,
+            attackSec: 0.045,
+            decaySec: stepSec * decayMult,
+            cutoffHz: 900,
+            pan: -0.12,
+          });
+        }
       }
 
       // 5. French Horn
@@ -520,6 +579,29 @@ export function createOrchestraSynth(): OrchestraSynth {
           cutoffHz: 2900,
           pan: VOICE_PAN.harp,
         });
+        if (isChairEngaged(state, 'celesta')) {
+          const celestaFreq = midiToFreq(scaleMidi(mode, degree, 1));
+          playTone({
+            freq: celestaFreq,
+            type: 'triangle',
+            gain: 0.075,
+            attackSec: 0.005,
+            decaySec: stepSec * 4.4,
+            cutoffHz: 3200,
+            pan: -0.44,
+            startOffsetSec: 0.01,
+          });
+          playTone({
+            freq: celestaFreq * 2.756,
+            type: 'sine',
+            gain: 0.042,
+            attackSec: 0.004,
+            decaySec: stepSec * 2.1,
+            cutoffHz: 3400,
+            pan: -0.4,
+            startOffsetSec: 0.01,
+          });
+        }
       }
     },
 

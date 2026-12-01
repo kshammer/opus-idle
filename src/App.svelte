@@ -23,11 +23,14 @@
     setTempo,
     simulateOffline,
     tick,
+    toggleChair,
+    unlockChair,
     unlockForm,
     unlockHall,
     unlockPatronPass,
   } from './engine/sim';
   import type {
+    ChairId,
     FormId,
     GameState,
     HallId,
@@ -251,6 +254,20 @@
     }
   }
 
+  function handleUnlockChair(chairId: ChairId): void {
+    if (unlockChair(gameState, chairId)) {
+      void successHaptic(gameState.hapticsEnabled);
+      persistNow();
+    }
+  }
+
+  function handleToggleChair(chairId: ChairId): void {
+    if (toggleChair(gameState, chairId)) {
+      void tapHaptic(gameState.hapticsEnabled);
+      persistNow();
+    }
+  }
+
   function handleUnlockHall(hallId: HallId): void {
     if (unlockHall(gameState, hallId)) {
       synth.setHall(gameState.hall);
@@ -425,6 +442,8 @@
         onSetMode={handleSetMode}
         onUnlockForm={handleUnlockForm}
         onSelectForm={handleSelectForm}
+        onUnlockChair={handleUnlockChair}
+        onToggleChair={handleToggleChair}
       />
     {:else if activeTab === 'hall'}
       <HallTab

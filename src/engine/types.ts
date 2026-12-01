@@ -6,6 +6,8 @@ export type FormId = 'strophic' | 'canon' | 'passacaglia' | 'minimalist_phase';
 
 export type HallId = 'cedar_salon' | 'vienna_hall' | 'stone_vault';
 
+export type ChairId = 'contrabass' | 'clarinet' | 'celesta';
+
 export type UpgradeId =
   | 'precision'
   | 'acoustics'
@@ -80,6 +82,22 @@ export interface HallDef {
   stereoWidth: number;
 }
 
+export interface ChairDef {
+  id: ChairId;
+  voiceId: VoiceId;
+  name: string;
+  shortName: string;
+  tag: string;
+  summary: string;
+  unlockCost: number;
+  voiceOutputMult: number;
+  celloGroundingMult: number;
+  polyrhythmCanonMult: number;
+  harmonyCapBonus: number;
+  masteryMult: number;
+  tempoThresholdOffset: number;
+}
+
 export interface UpgradeDef {
   id: UpgradeId;
   name: string;
@@ -125,6 +143,8 @@ export interface GameState {
   unlockedForms: FormId[];
   hall: HallId;
   unlockedHalls: HallId[];
+  unlockedChairs: ChairId[];
+  activeChairs: ChairId[];
   voices: Record<VoiceId, number>;
   upgrades: Record<UpgradeId, number>;
 }
@@ -135,6 +155,7 @@ export interface Metrics {
   modeId: ModeId;
   formId: FormId;
   hallId: HallId;
+  activeChairs: ChairId[];
   era: EraDef;
   isEncore: boolean;
   baseRate: number;

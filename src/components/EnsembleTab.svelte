@@ -8,9 +8,10 @@
     MODE_ORDER,
     VOICES,
     VOICE_ORDER,
+    getVoiceChair,
   } from '../engine/data';
   import { formatNumber, getVoiceCost } from '../engine/sim';
-  import type { FormId, GameState, Metrics, ModeId, VoiceId } from '../engine/types';
+  import type { ChairId, FormId, GameState, Metrics, ModeId, VoiceId } from '../engine/types';
 
   interface Props {
     gameState: GameState;
@@ -20,6 +21,8 @@
     onSetMode: (modeId: ModeId) => void;
     onUnlockForm: (formId: FormId) => void;
     onSelectForm: (formId: FormId) => void;
+    onUnlockChair: (chairId: ChairId) => void;
+    onToggleChair: (chairId: ChairId) => void;
   }
 
   let {
@@ -30,6 +33,8 @@
     onSetMode,
     onUnlockForm,
     onSelectForm,
+    onUnlockChair,
+    onToggleChair,
   }: Props = $props();
 
   let formDef = $derived(FORMS[metrics.formId] ?? FORMS.strophic);
@@ -114,7 +119,7 @@
           {@const affordable = !unlocked && gameState.resonance >= form.unlockCost}
           <button
             type="button"
-            aria-pressed={selected}
+            aria-pressed={unlocked ? selected : undefined}
             class="form-pill"
             class:selected
             class:locked={!unlocked}
@@ -149,7 +154,14 @@
       {@const level = gameState.voices[voiceId] ?? 0}
       {@const cost = getVoiceCost(gameState, voiceId)}
       {@const affordable = gameState.resonance >= cost}
-      {@const totalBase = level * def.baseOutput}
+      {@const chair = getVoiceChair(voiceId)}
+      {@const chairUnlocked = chair ? gameState.unlockedChairs.includes(chair.id) : false}
+      {@const chairActivePref = chair ? gameState.activeChairs.includes(chair.id) : false}
+      {@const chairEngaged = chair ? metrics.activeChairs.includes(chair.id) : false}
+      {@const effectiveBaseOutput =
+        def.baseOutput * (chairEngaged && chair ? chair.voiceOutputMult : 1)}
+      {@const totalBase = level * effectiveBaseOutput}
+      {@const celloChairMult = chairEngaged && chair ? chair.celloGroundingMult : 1}
       <article class="card voice-card">
         <div class="voice-main">
           <div class="voice-info">
@@ -161,7 +173,7 @@
             </div>
             <p class="voice-role muted-text">{def.role}</p>
             <div class="voice-badges">
-              <span class="badge tabular">+{formatNumber(def.baseOutput)}/s base</span>
+              <span class="badge tabular">+{formatNumber(effectiveBaseOutput)}/s base</span>
               {#if level >= 1}
                 <span class="badge slate tabular">{formatNumber(totalBase)}/s total</span>
               {/if}
@@ -182,7 +194,7 @@
                 {/if}
                 {#if voiceId === 'cello'}
                   <span class="badge slate tabular">
-                    +{(def.groundingWeight * formDef.celloGroundingMult).toFixed(1)} Grounding
+                    +{(def.groundingWeight * formDef.celloGroundingMult * celloChairMult).toFixed(1)} Grounding
                   </span>
                 {/if}
               {:else if voiceId === 'horn'}
@@ -206,6 +218,50 @@
             <span class="buy-cost">{formatNumber(cost)} Res</span>
           </button>
         </div>
+
+        {#if chair && (level >= 1 || chairUnlocked)}
+          <div
+            class="chair-strip"
+            class:engaged={chairEngaged}
+            class:standby={chairUnlocked && level === 0}
+          >
+            <div class="chair-info">
+              <div class="chair-head">
+                <span class="chair-name">{chair.name}</span>
+                <span class="chair-tag">{chair.tag}</span>
+              </div>
+              <span class="chair-summary muted-text">{chair.summary}</span>
+            </div>
+            {#if !chairUnlocked}
+              {@const chairAffordable = gameState.resonance >= chair.unlockCost}
+              <button
+                type="button"
+                class="btn btn-sm chair-btn tabular"
+                class:btn-primary={chairAffordable}
+                disabled={!chairAffordable}
+                onclick={() => onUnlockChair(chair.id)}
+              >
+                Unlock {formatNumber(chair.unlockCost)} Res
+              </button>
+            {:else}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={chairActivePref}
+                class="btn btn-sm chair-switch tabular"
+                class:active={chairActivePref && level >= 1}
+                class:standby-on={chairActivePref && level === 0}
+                onclick={() => onToggleChair(chair.id)}
+              >
+                {#if level >= 1}
+                  {chairActivePref ? 'Active' : 'Off'}
+                {:else}
+                  {chairActivePref ? 'Standby · On' : 'Standby · Off'}
+                {/if}
+              </button>
+            {/if}
+          </div>
+        {/if}
       </article>
     {/each}
   </div>
@@ -440,5 +496,77 @@
   .buy-cost {
     font-size: 0.72rem;
     opacity: 0.92;
+  }
+
+  .chair-strip {
+    margin-top: 10px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background-color: var(--card-subtle);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .chair-strip.engaged {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--border) 55%);
+    background-color: color-mix(in srgb, var(--accent-soft) 55%, var(--card-subtle) 45%);
+  }
+
+  .chair-strip.standby {
+    opacity: 0.82;
+  }
+
+  .chair-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .chair-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .chair-name {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .chair-tag {
+    font-size: 0.66rem;
+    font-weight: 600;
+    color: var(--accent);
+  }
+
+  .chair-summary {
+    font-size: 0.7rem;
+    line-height: 1.3;
+  }
+
+  .chair-btn,
+  .chair-switch {
+    flex-shrink: 0;
+    min-width: 88px;
+    font-size: 0.74rem;
+  }
+
+  .chair-switch.active {
+    border-color: var(--accent);
+    background-color: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .chair-switch.standby-on {
+    border-color: color-mix(in srgb, var(--slate) 45%, var(--border) 55%);
+    background-color: var(--slate-soft);
+    color: var(--slate);
   }
 </style>

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   BASE_OFFLINE_CAP_SEC,
+  CHAIRS,
+  CHAIR_ORDER,
   ERAS,
   FORMS,
   FORM_ORDER,
@@ -14,6 +16,7 @@ import {
   UPGRADES,
   VOICES,
   getFormVoiceSteps,
+  getVoiceChair,
 } from './data';
 import {
   buyUpgrade,
@@ -28,6 +31,8 @@ import {
   getUpgradeCost,
   getVoiceCost,
   grantRewardedBoost,
+  normalizeActiveChairs,
+  normalizeUnlockedChairs,
   normalizeUnlockedForms,
   normalizeUnlockedHalls,
   premiere,
@@ -38,6 +43,8 @@ import {
   setTempo,
   simulateOffline,
   tick,
+  toggleChair,
+  unlockChair,
   unlockForm,
   unlockHall,
   unlockPatronPass,
@@ -56,6 +63,8 @@ describe('Opus Simulation Engine', () => {
     expect(state.unlockedForms).toEqual(['strophic']);
     expect(state.hall).toBe('cedar_salon');
     expect(state.unlockedHalls).toEqual(['cedar_salon']);
+    expect(state.unlockedChairs).toEqual([]);
+    expect(state.activeChairs).toEqual([]);
     expect(state.patronUnlocked).toBe(false);
     expect(state.adBoostRemainingSec).toBe(0);
 
@@ -63,6 +72,7 @@ describe('Opus Simulation Engine', () => {
     expect(metrics.formId).toBe('strophic');
     expect(metrics.canonActive).toBe(false);
     expect(metrics.hallId).toBe('cedar_salon');
+    expect(metrics.activeChairs).toEqual([]);
     expect(metrics.baseRate).toBeCloseTo(1.0, 6);
     expect(metrics.clarity).toBe(1);
     expect(metrics.clarityHint).toBeNull();
@@ -774,5 +784,216 @@ describe('Opus Simulation Engine', () => {
     // Non-finite / negative measure guard
     expect(getFormVoiceSteps('passacaglia', 'violin', -3)).toEqual([0, 8]);
     expect(getFormVoiceSteps('passacaglia', 'violin', NaN)).toEqual([0, 8]);
+  });
+
+  it('enforces Principal Chair unlock, parent voice, and toggle guards', () => {
+    expect(CHAIR_ORDER).toEqual(['contrabass', 'clarinet', 'celesta']);
+    expect(getVoiceChair('cello')?.id).toBe('contrabass');
+    expect(getVoiceChair('flute')?.id).toBe('clarinet');
+    expect(getVoiceChair('harp')?.id).toBe('celesta');
+    expect(getVoiceChair('metronome')).toBeNull();
+    expect(getVoiceChair('violin')).toBeNull();
+    expect(getVoiceChair('horn')).toBeNull();
+
+    const state = createInitialState();
+    state.resonance = 10_000;
+
+    // Cannot unlock without parent voice Lv >= 1
+    expect(unlockChair(state, 'contrabass')).toBe(false);
+    expect(state.unlockedChairs).toEqual([]);
+    expect(state.resonance).toBe(10_000);
+
+    // Cannot toggle locked chair
+    expect(toggleChair(state, 'contrabass')).toBe(false);
+
+    // Invalid chair ID rejected
+    // @ts-expect-error verifying runtime resilience against invalid chair id
+    expect(unlockChair(state, 'piccolo')).toBe(false);
+    // @ts-expect-error verifying runtime resilience against invalid chair id
+    expect(toggleChair(state, 'piccolo')).toBe(false);
+
+    // Insufficient resonance guard even with parent voice Lv >= 1
+    state.voices.cello = 1;
+    state.resonance = CHAIRS.contrabass.unlockCost - 1;
+    expect(unlockChair(state, 'contrabass')).toBe(false);
+    expect(state.unlockedChairs).toEqual([]);
+
+    // Non-finite resonance guard
+    state.resonance = Infinity;
+    expect(unlockChair(state, 'contrabass')).toBe(false);
+
+    // Unlocking deducts cost and appends to unlockedChairs & activeChairs
+    state.resonance = CHAIRS.contrabass.unlockCost + 100;
+    expect(unlockChair(state, 'contrabass')).toBe(true);
+    expect(state.resonance).toBe(100);
+    expect(state.unlockedChairs).toEqual(['contrabass']);
+    expect(state.activeChairs).toEqual(['contrabass']);
+
+    // Re-unlocking does not charge again
+    state.resonance = 5000;
+    expect(unlockChair(state, 'contrabass')).toBe(false);
+    expect(state.resonance).toBe(5000);
+
+    // Toggle off and back on
+    expect(toggleChair(state, 'contrabass')).toBe(true);
+    expect(state.activeChairs).toEqual([]);
+    expect(toggleChair(state, 'contrabass')).toBe(true);
+    expect(state.activeChairs).toEqual(['contrabass']);
+  });
+
+  it('models Contrabass, Clarinet, and Celesta math trade-offs and baseline restoration', () => {
+    // 1. Contrabass 16': +45% Cello output, +40% Cello grounding (multiplicative with Passacaglia), -4 BPM
+    const bassState = createInitialState();
+    bassState.mode = 'd_dorian';
+    bassState.voices.cello = 2;
+    bassState.voices.horn = 2;
+    bassState.resonance = 100_000;
+    unlockForm(bassState, 'passacaglia');
+
+    const baseBass = computeMetrics(bassState);
+    expect(baseBass.optimalBpm).toBe(86); // 92 - 6 (Passacaglia)
+    expect(baseBass.groundingWeight).toBeCloseTo(0.3 + 2 * 2.2 * 1.35, 6);
+
+    expect(unlockChair(bassState, 'contrabass')).toBe(true);
+    const withBass = computeMetrics(bassState);
+    expect(withBass.activeChairs).toEqual(['contrabass']);
+    expect(withBass.optimalBpm).toBe(82); // 86 - 4
+    expect(withBass.baseRate).toBeCloseTo(baseBass.baseRate + 2 * 4.5 * 0.45, 6);
+    expect(withBass.groundingWeight).toBeCloseTo(0.3 + 2 * 2.2 * 1.35 * 1.4, 6);
+    expect(withBass.brassMud).toBe(0);
+
+    // Contrabass Tempo Fatigue hint
+    bassState.voices.horn = 0;
+    setTempo(bassState, 85);
+    const bassFatigue = computeMetrics(bassState);
+    expect(bassFatigue.tempoFatigue).toBeGreaterThan(0);
+    expect(bassFatigue.clarityHint).toContain("16' Bass -4 BPM");
+
+    // Toggling off restores exact baseline
+    bassState.voices.horn = 2;
+    toggleChair(bassState, 'contrabass');
+    const restoredBass = computeMetrics(bassState);
+    expect(restoredBass.activeChairs).toEqual([]);
+    expect(restoredBass.optimalBpm).toBe(86);
+    expect(restoredBass.baseRate).toBeCloseTo(baseBass.baseRate, 10);
+    expect(restoredBass.groundingWeight).toBeCloseTo(baseBass.groundingWeight, 10);
+
+    // 2. Chalumeau Clarinet: +40% Flute output, +25% Poly/Canon, +0.20 Cap, -8% Mastery
+    const reedState = createInitialState();
+    reedState.mode = 'd_dorian';
+    reedState.voices.cello = 1;
+    reedState.voices.violin = 1;
+    reedState.voices.flute = 2;
+    reedState.resonance = 100_000;
+    unlockForm(reedState, 'canon');
+
+    const baseReed = computeMetrics(reedState);
+    expect(unlockChair(reedState, 'clarinet')).toBe(true);
+    const withReed = computeMetrics(reedState);
+    expect(withReed.activeChairs).toEqual(['clarinet']);
+    expect(withReed.baseRate).toBeCloseTo(baseReed.baseRate + 2 * 42 * 0.4, 6);
+    expect(withReed.harmonyMult).toBeGreaterThan(baseReed.harmonyMult);
+    expect(withReed.masteryPerSec).toBeCloseTo(baseReed.masteryPerSec * 0.92, 10);
+
+    // Harmony cap expansion (+0.20)
+    const capTest = createInitialState();
+    capTest.mode = 'c_major';
+    capTest.voices.cello = 5;
+    capTest.voices.violin = 5;
+    capTest.voices.flute = 5;
+    capTest.voices.harp = 5;
+    capTest.upgrades.counterpoint = 8;
+    capTest.resonance = 100_000;
+    expect(computeMetrics(capTest).harmonyMult).toBeCloseTo(3.5, 6);
+    unlockChair(capTest, 'clarinet');
+    expect(computeMetrics(capTest).harmonyMult).toBeCloseTo(3.7, 6);
+
+    // 3. Celesta Bell-Plate: +35% Harp output, +18% Mastery, +0.25 Cap, -4 BPM
+    unlockChair(capTest, 'celesta');
+    expect(computeMetrics(capTest).harmonyMult).toBeCloseTo(3.95, 6);
+
+    const celestaState = createInitialState();
+    celestaState.mode = 'd_dorian';
+    celestaState.voices.harp = 2;
+    celestaState.resonance = 100_000;
+    const baseCelesta = computeMetrics(celestaState);
+
+    expect(unlockChair(celestaState, 'celesta')).toBe(true);
+    const withCelesta = computeMetrics(celestaState);
+    expect(withCelesta.activeChairs).toEqual(['celesta']);
+    expect(withCelesta.baseRate).toBeCloseTo(baseCelesta.baseRate + 2 * 480 * 0.35, 6);
+    expect(withCelesta.masteryPerSec).toBeCloseTo(baseCelesta.masteryPerSec * 1.18, 10);
+    expect(withCelesta.optimalBpm).toBe(88);
+
+    setTempo(celestaState, 90);
+    expect(computeMetrics(celestaState).clarityHint).toContain('Celesta -4 BPM');
+
+    // Toggling Celesta off restores baseline
+    toggleChair(celestaState, 'celesta');
+    const restoredCelesta = computeMetrics(celestaState);
+    expect(restoredCelesta.activeChairs).toEqual([]);
+    expect(restoredCelesta.baseRate).toBeCloseTo(baseCelesta.baseRate, 10);
+    expect(restoredCelesta.masteryPerSec).toBeCloseTo(baseCelesta.masteryPerSec, 10);
+    expect(restoredCelesta.optimalBpm).toBe(baseCelesta.optimalBpm);
+  });
+
+  it('persists Principal Chairs across Premiere in standby and re-engages when parent voice is bought', () => {
+    const state = createInitialState();
+    state.resonance = 100_000;
+    state.voices.cello = 1;
+    state.voices.flute = 1;
+    expect(unlockChair(state, 'contrabass')).toBe(true);
+    expect(unlockChair(state, 'clarinet')).toBe(true);
+    toggleChair(state, 'clarinet'); // user turned clarinet off before Premiere
+
+    state.mastery = 100;
+    const res = premiere(state);
+    expect(res).not.toBeNull();
+
+    // Unlocked chairs and active preference persist, but engaged metrics.activeChairs is empty at Lv 0
+    expect(state.unlockedChairs).toEqual(['contrabass', 'clarinet']);
+    expect(state.activeChairs).toEqual(['contrabass']);
+    expect(state.voices.cello).toBe(0);
+    expect(state.voices.flute).toBe(0);
+    expect(computeMetrics(state).activeChairs).toEqual([]);
+
+    // Standby chairs remain toggleable at Lv 0
+    expect(toggleChair(state, 'clarinet')).toBe(true);
+    expect(state.activeChairs).toEqual(['contrabass', 'clarinet']);
+    expect(toggleChair(state, 'clarinet')).toBe(true);
+    expect(state.activeChairs).toEqual(['contrabass']);
+
+    // Buying back Cello Lv 1 automatically re-engages Contrabass
+    state.resonance = getVoiceCost(state, 'cello');
+    expect(buyVoice(state, 'cello')).toBe(true);
+    expect(computeMetrics(state).activeChairs).toEqual(['contrabass']);
+  });
+
+  it('migrates legacy saves without chair fields and sanitizes dirty chair JSON', () => {
+    const legacy = JSON.stringify({
+      schemaVersion: 1,
+      lastSavedAt: 12345,
+      resonance: 500,
+      mode: 'd_dorian',
+      form: 'strophic',
+      unlockedForms: ['strophic'],
+      hall: 'cedar_salon',
+      unlockedHalls: ['cedar_salon'],
+    });
+    const migrated = deserializeState(legacy, 20000);
+    expect(migrated.unlockedChairs).toEqual([]);
+    expect(migrated.activeChairs).toEqual([]);
+
+    const dirty = JSON.stringify({
+      unlockedChairs: ['bogus', 42, 'celesta', 'contrabass', 'celesta'],
+      activeChairs: ['clarinet', 'celesta', 'bogus', 'celesta'],
+    });
+    const sanitized = deserializeState(dirty, 20000);
+    expect(sanitized.unlockedChairs).toEqual(['contrabass', 'celesta']);
+    expect(sanitized.activeChairs).toEqual(['celesta']);
+
+    expect(normalizeUnlockedChairs('not-an-array')).toEqual([]);
+    expect(normalizeActiveChairs(['contrabass', 'celesta'], ['celesta'])).toEqual(['celesta']);
+    expect(normalizeActiveChairs('bad', ['celesta'])).toEqual([]);
   });
 });

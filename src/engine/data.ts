@@ -1,4 +1,6 @@
 import type {
+  ChairDef,
+  ChairId,
   EraDef,
   FormDef,
   FormId,
@@ -441,6 +443,66 @@ export const HALLS: Record<HallId, HallDef> = {
     stereoWidth: 1.0,
   },
 };
+
+export const CHAIR_ORDER: readonly ChairId[] = ['contrabass', 'clarinet', 'celesta'];
+
+export const CHAIRS: Record<ChairId, ChairDef> = {
+  contrabass: {
+    id: 'contrabass',
+    voiceId: 'cello',
+    name: "Contrabass 16'",
+    shortName: "16' Bass",
+    tag: 'Sub-Octave',
+    summary: '+45% Cello · +40% Grounding · −4 BPM',
+    unlockCost: 320,
+    voiceOutputMult: 1.45,
+    celloGroundingMult: 1.4,
+    polyrhythmCanonMult: 1.0,
+    harmonyCapBonus: 0,
+    masteryMult: 1.0,
+    tempoThresholdOffset: -4,
+  },
+  clarinet: {
+    id: 'clarinet',
+    voiceId: 'flute',
+    name: 'Chalumeau Clarinet',
+    shortName: 'Clarinet',
+    tag: 'Warm Reed',
+    summary: '+40% Flute · +25% Poly/Canon · +0.20 Cap · −8% Mastery',
+    unlockCost: 2_400,
+    voiceOutputMult: 1.4,
+    celloGroundingMult: 1.0,
+    polyrhythmCanonMult: 1.25,
+    harmonyCapBonus: 0.2,
+    masteryMult: 0.92,
+    tempoThresholdOffset: 0,
+  },
+  celesta: {
+    id: 'celesta',
+    voiceId: 'harp',
+    name: 'Celesta Bell-Plate',
+    shortName: 'Celesta',
+    tag: 'Bell Shimmer',
+    summary: '+35% Harp · +18% Mastery · +0.25 Cap · −4 BPM',
+    unlockCost: 9_500,
+    voiceOutputMult: 1.35,
+    celloGroundingMult: 1.0,
+    polyrhythmCanonMult: 1.0,
+    harmonyCapBonus: 0.25,
+    masteryMult: 1.18,
+    tempoThresholdOffset: -4,
+  },
+};
+
+export function getVoiceChair(voiceId: VoiceId): ChairDef | null {
+  for (const id of CHAIR_ORDER) {
+    const def = CHAIRS[id];
+    if (def.voiceId === voiceId) {
+      return def;
+    }
+  }
+  return null;
+}
 
 export const ERAS: readonly EraDef[] = [
   {
