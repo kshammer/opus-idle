@@ -1,0 +1,137 @@
+export type VoiceId = 'metronome' | 'cello' | 'violin' | 'flute' | 'horn' | 'harp';
+
+export type ModeId = 'c_major' | 'd_dorian' | 'a_minor' | 'f_lydian';
+
+export type UpgradeId =
+  | 'precision'
+  | 'acoustics'
+  | 'counterpoint'
+  | 'dynamics'
+  | 'offstage'
+  | 'baton';
+
+export type ThemeMode = 'ivory' | 'concert';
+
+export interface VoiceDef {
+  id: VoiceId;
+  name: string;
+  shortName: string;
+  section: 'Pulse' | 'Strings' | 'Woodwinds' | 'Brass' | 'Percussion';
+  role: string;
+  baseOutput: number;
+  baseCost: number;
+  costGrowth: number;
+  groundingWeight: number;
+  brassWeight: number;
+  initialLevel: number;
+  steps: readonly number[];
+}
+
+export interface ModeDef {
+  id: ModeId;
+  name: string;
+  tag: string;
+  summary: string;
+  tonicMidi: number;
+  scaleSemitones: readonly number[];
+  clarityMult: number;
+  polyrhythmMult: number;
+  masteryMult: number;
+  harmonyMult: number;
+  harmonyCap: number;
+  tempoThresholdOffset: number;
+}
+
+export interface UpgradeDef {
+  id: UpgradeId;
+  name: string;
+  category: 'Technique' | 'Hall';
+  description: string;
+  baseCost: number;
+  costGrowth: number;
+  maxLevel: number;
+}
+
+export interface EraDef {
+  index: number;
+  roman: string;
+  name: string;
+  baseMult: number;
+  harmonyBonus: number;
+  tempoThresholdBonus: number;
+  polyrhythmBonus: number;
+  premiereResonanceGoal: number;
+  chordProgression: readonly number[];
+  ruleText: string;
+}
+
+export interface GameState {
+  schemaVersion: 1;
+  lastSavedAt: number;
+  theme: ThemeMode;
+  soundEnabled: boolean;
+  notificationsEnabled: boolean;
+  hapticsEnabled: boolean;
+  patronUnlocked: boolean;
+  adBoostRemainingSec: number;
+  mastery: number;
+  resonance: number;
+  runResonance: number;
+  totalResonance: number;
+  acclaim: number;
+  eraIndex: number;
+  premieres: number;
+  bpm: number;
+  mode: ModeId;
+  voices: Record<VoiceId, number>;
+  upgrades: Record<UpgradeId, number>;
+}
+
+export interface Metrics {
+  bpm: number;
+  optimalBpm: number;
+  modeId: ModeId;
+  era: EraDef;
+  isEncore: boolean;
+  baseRate: number;
+  harmonyMult: number;
+  tempoMult: number;
+  clarity: number;
+  eraMult: number;
+  acclaimMult: number;
+  boostMult: number;
+  resPerSec: number;
+  masteryPerSec: number;
+  secondsToFullMastery: number;
+  canPremiere: boolean;
+  acclaimPreview: number;
+  offlineCapSec: number;
+  polyrhythmActive: boolean;
+  activeVoiceCount: number;
+  brassWeight: number;
+  groundingWeight: number;
+  brassMud: number;
+  tempoFatigue: number;
+  clarityHint: string | null;
+}
+
+export interface OfflineSummary {
+  requestedSeconds: number;
+  appliedSeconds: number;
+  capped: boolean;
+  resonanceGained: number;
+  masteryBefore: number;
+  masteryAfter: number;
+  hitFullMastery: boolean;
+  boostUsedSeconds: number;
+}
+
+export interface PremiereResult {
+  acclaimGained: number;
+  totalAcclaim: number;
+  previousEraIndex: number;
+  newEraIndex: number;
+  newEra: EraDef;
+  premieres: number;
+  isEncore: boolean;
+}

@@ -1,0 +1,652 @@
+import {
+  BASE_MASTERY_PER_SEC,
+  BASE_OFFLINE_CAP_SEC,
+  DEFAULT_BPM,
+  ERAS,
+  MAX_AD_BOOST_SEC,
+  MAX_BPM,
+  MIN_BPM,
+  MODES,
+  MODE_ORDER,
+  OFFSTAGE_CAP_BONUS_SEC,
+  REWARDED_BOOST_CHUNK_SEC,
+  UPGRADES,
+  UPGRADE_ORDER,
+  VOICES,
+  VOICE_ORDER,
+} from './data';
+import type {
+  EraDef,
+  GameState,
+  Metrics,
+  ModeId,
+  OfflineSummary,
+  PremiereResult,
+  ThemeMode,
+  UpgradeId,
+  VoiceId,
+} from './types';
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function finiteNonNegative(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : fallback;
+}
+
+function toRoman(num: number): string {
+  const numerals: ReadonlyArray<readonly [number, string]> = [
+    [1000, 'M'],
+    [900, 'CM'],
+    [500, 'D'],
+    [400, 'CD'],
+    [100, 'C'],
+    [90, 'XC'],
+    [50, 'L'],
+    [40, 'XL'],
+    [10, 'X'],
+    [9, 'IX'],
+    [5, 'V'],
+    [4, 'IV'],
+    [1, 'I'],
+  ];
+  let n = Math.max(1, Math.floor(num));
+  if (n > 3999) {
+    return `${n}`;
+  }
+  let out = '';
+  for (const [val, sym] of numerals) {
+    while (n >= val) {
+      out += sym;
+      n -= val;
+    }
+  }
+  return out;
+}
+
+function createInitialVoices(): Record<VoiceId, number> {
+  return {
+    metronome: VOICES.metronome.initialLevel,
+    cello: VOICES.cello.initialLevel,
+    violin: VOICES.violin.initialLevel,
+    flute: VOICES.flute.initialLevel,
+    horn: VOICES.horn.initialLevel,
+    harp: VOICES.harp.initialLevel,
+  };
+}
+
+function createInitialUpgrades(): Record<UpgradeId, number> {
+  return {
+    precision: 0,
+    acoustics: 0,
+    counterpoint: 0,
+    dynamics: 0,
+    offstage: 0,
+    baton: 0,
+  };
+}
+
+function normalizeVoices(raw: unknown): Record<VoiceId, number> {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  const voices = createInitialVoices();
+  for (const id of VOICE_ORDER) {
+    const rawVal = source ? source[id] : undefined;
+    const minVal = id === 'metronome' ? 1 : 0;
+    if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+      voices[id] = Math.max(minVal, Math.floor(rawVal));
+    }
+  }
+  return voices;
+}
+
+function normalizeUpgrades(raw: unknown): Record<UpgradeId, number> {
+  const source = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
+  const upgrades = createInitialUpgrades();
+  for (const id of UPGRADE_ORDER) {
+    const rawVal = source ? source[id] : undefined;
+    if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+      upgrades[id] = clamp(Math.floor(rawVal), 0, UPGRADES[id].maxLevel);
+    }
+  }
+  return upgrades;
+}
+
+export function getEraDef(eraIndex: number): { era: EraDef; isEncore: boolean } {
+  const safeIndex = Number.isFinite(eraIndex) ? Math.max(0, Math.floor(eraIndex)) : 0;
+  if (safeIndex < ERAS.length) {
+    return { era: ERAS[safeIndex], isEncore: false };
+  }
+
+  const encoreNumber = safeIndex - ERAS.length + 1;
+  const baseMult = Number((3.5 * Math.pow(1.4, encoreNumber)).toFixed(2));
+  const harmonyBonus = Number((0.2 + encoreNumber * 0.05).toFixed(2));
+  const tempoThresholdBonus = 10 + Math.min(16, encoreNumber * 2);
+  const polyrhythmBonus = Number((0.25 + encoreNumber * 0.05).toFixed(2));
+  const premiereResonanceGoal = Math.round(3_000_000 * Math.pow(3, encoreNumber));
+  const chordProgression = ERAS[safeIndex % ERAS.length].chordProgression;
+  const roman = toRoman(encoreNumber);
+
+  return {
+    isEncore: true,
+    era: {
+      index: safeIndex,
+      roman: `E-${roman}`,
+      name: `Encore ${roman}. Grand Reprise`,
+      baseMult,
+      harmonyBonus,
+      tempoThresholdBonus,
+      polyrhythmBonus,
+      premiereResonanceGoal,
+      chordProgression,
+      ruleText: `${baseMult.toFixed(2)}× Era output, +${Math.round(polyrhythmBonus * 100)}% Polyrhythm, +${tempoThresholdBonus} BPM Precision.`,
+    },
+  };
+}
+
+export function createInitialState(nowMs = Date.now()): GameState {
+  const safeNow = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  return {
+    schemaVersion: 1,
+    lastSavedAt: safeNow,
+    theme: 'ivory',
+    soundEnabled: false,
+    notificationsEnabled: false,
+    hapticsEnabled: true,
+    patronUnlocked: false,
+    adBoostRemainingSec: 0,
+    mastery: 0,
+    resonance: 0,
+    runResonance: 0,
+    totalResonance: 0,
+    acclaim: 0,
+    eraIndex: 0,
+    premieres: 0,
+    bpm: DEFAULT_BPM,
+    mode: 'c_major',
+    voices: createInitialVoices(),
+    upgrades: createInitialUpgrades(),
+  };
+}
+
+export function getVoiceCost(state: GameState, voiceId: VoiceId): number {
+  const def = VOICES[voiceId];
+  if (!def) return Infinity;
+  const level = Math.max(0, Math.floor(finiteNonNegative(state.voices?.[voiceId], 0)));
+  return Math.round(def.baseCost * Math.pow(def.costGrowth, level));
+}
+
+export function buyVoice(state: GameState, voiceId: VoiceId): boolean {
+  const def = VOICES[voiceId];
+  if (!def) return false;
+  const cost = getVoiceCost(state, voiceId);
+  if (!Number.isFinite(cost) || !Number.isFinite(state.resonance) || state.resonance < cost) {
+    return false;
+  }
+  state.resonance -= cost;
+  state.voices[voiceId] = Math.max(0, Math.floor(state.voices[voiceId] || 0)) + 1;
+  return true;
+}
+
+export function getUpgradeCost(state: GameState, upgradeId: UpgradeId): number {
+  const def = UPGRADES[upgradeId];
+  if (!def) return Infinity;
+  const level = Math.max(0, Math.floor(finiteNonNegative(state.upgrades?.[upgradeId], 0)));
+  if (level >= def.maxLevel) return Infinity;
+  return Math.round(def.baseCost * Math.pow(def.costGrowth, level));
+}
+
+export function buyUpgrade(state: GameState, upgradeId: UpgradeId): boolean {
+  const def = UPGRADES[upgradeId];
+  if (!def) return false;
+  const currentLevel = Math.max(0, Math.floor(finiteNonNegative(state.upgrades?.[upgradeId], 0)));
+  if (currentLevel >= def.maxLevel) return false;
+
+  const cost = getUpgradeCost(state, upgradeId);
+  if (!Number.isFinite(cost) || !Number.isFinite(state.resonance) || state.resonance < cost) {
+    return false;
+  }
+
+  state.resonance -= cost;
+  state.upgrades[upgradeId] = currentLevel + 1;
+  return true;
+}
+
+export function setTempo(state: GameState, bpm: number): void {
+  if (!Number.isFinite(bpm)) return;
+  state.bpm = clamp(Math.round(bpm), MIN_BPM, MAX_BPM);
+}
+
+export function setMode(state: GameState, modeId: ModeId): void {
+  if (!MODES[modeId]) return;
+  state.mode = modeId;
+}
+
+export function grantRewardedBoost(
+  state: GameState,
+  durationSec = REWARDED_BOOST_CHUNK_SEC
+): number {
+  const current = clamp(finiteNonNegative(state.adBoostRemainingSec, 0), 0, MAX_AD_BOOST_SEC);
+  if (!Number.isFinite(durationSec) || durationSec <= 0) {
+    state.adBoostRemainingSec = current;
+    return current;
+  }
+  const next = clamp(current + durationSec, 0, MAX_AD_BOOST_SEC);
+  state.adBoostRemainingSec = next;
+  return next;
+}
+
+export function unlockPatronPass(state: GameState): void {
+  state.patronUnlocked = true;
+}
+
+function computePremiereReward(
+  mastery: number,
+  runResonance: number,
+  batonLevel: number
+): number {
+  const masteryPart = Math.floor(clamp(mastery, 0, 100) / 50); // +2 at 100%
+  const resLog = Math.max(0, Math.floor(Math.log10(Math.max(10, runResonance)) - 1));
+  const raw = Math.max(3, 1 + masteryPart + resLog);
+  const batonMult = 1 + Math.max(0, batonLevel) * 0.15;
+  return Math.max(3, Math.round(raw * batonMult));
+}
+
+export function computeMetrics(state: GameState): Metrics {
+  const voices = normalizeVoices(state.voices);
+  const upgrades = normalizeUpgrades(state.upgrades);
+  const mode = MODES[state.mode] ?? MODES.c_major;
+  const { era, isEncore } = getEraDef(state.eraIndex);
+  const bpm = clamp(
+    Number.isFinite(state.bpm) ? Math.round(state.bpm) : DEFAULT_BPM,
+    MIN_BPM,
+    MAX_BPM
+  );
+  const acclaim = finiteNonNegative(state.acclaim, 0);
+  const mastery = clamp(finiteNonNegative(state.mastery, 0), 0, 100);
+  const runResonance = finiteNonNegative(state.runResonance, 0);
+  const adBoostRemainingSec = clamp(
+    finiteNonNegative(state.adBoostRemainingSec, 0),
+    0,
+    MAX_AD_BOOST_SEC
+  );
+
+  // 1. Base output & acoustic grounding vs brass weight
+  let baseRate = 0;
+  let activeVoiceCount = 0;
+  let groundingWeight = upgrades.acoustics * 3.5;
+  let brassWeight = 0;
+
+  for (const id of VOICE_ORDER) {
+    const lvl = voices[id];
+    const def = VOICES[id];
+    baseRate += lvl * def.baseOutput;
+    if (lvl >= 1) activeVoiceCount += 1;
+    groundingWeight += lvl * def.groundingWeight;
+    brassWeight += lvl * def.brassWeight;
+  }
+
+  // 2. Harmony multiplier
+  const counterpointMult = 1 + upgrades.counterpoint * 0.15 + era.harmonyBonus;
+  const nonMetronomeLevels: number[] = [];
+  for (const id of VOICE_ORDER) {
+    if (id !== 'metronome' && voices[id] >= 1) {
+      nonMetronomeLevels.push(voices[id]);
+    }
+  }
+  const diversityBonus = nonMetronomeLevels.length * 0.14;
+
+  let stringsSynergy = 0;
+  if (voices.cello >= 1 && voices.violin >= 1) {
+    const ratio = Math.min(voices.cello, voices.violin) / Math.max(voices.cello, voices.violin);
+    stringsSynergy = (0.18 + 0.22 * ratio) * counterpointMult;
+  }
+
+  let balanceBonus = 0;
+  if (nonMetronomeLevels.length >= 2) {
+    const minL = Math.min(...nonMetronomeLevels);
+    const maxL = Math.max(...nonMetronomeLevels);
+    balanceBonus = 0.25 * (minL / maxL) * counterpointMult;
+  }
+
+  const polyrhythmActive = voices.flute >= 1 && (voices.violin >= 1 || voices.cello >= 1);
+  const polyrhythmBonus = polyrhythmActive
+    ? 0.38 * counterpointMult * mode.polyrhythmMult * (1 + era.polyrhythmBonus)
+    : 0;
+
+  const rawHarmony =
+    (1.0 + diversityBonus + stringsSynergy + balanceBonus + polyrhythmBonus) * mode.harmonyMult;
+  const harmonyMult = clamp(rawHarmony, 1.0, mode.harmonyCap);
+
+  // 3. Tempo threshold & multiplier
+  const metronomeBonus = Math.min(8, Math.floor((voices.metronome - 1) / 2));
+  const optimalBpm = clamp(
+    92 +
+      metronomeBonus +
+      upgrades.precision * 8 +
+      era.tempoThresholdBonus +
+      mode.tempoThresholdOffset,
+    MIN_BPM,
+    MAX_BPM
+  );
+  const tempoMult = bpm / 80;
+
+  // 4. Clarity (Brass Mud + Tempo Fatigue), clamped to [0.40, 1.00]
+  let brassMud = 0;
+  if (brassWeight > groundingWeight) {
+    const excess = brassWeight - groundingWeight;
+    brassMud = Math.min(0.48, (excess / Math.max(4, groundingWeight + 4)) * 0.58);
+  }
+
+  let tempoFatigue = 0;
+  if (bpm > optimalBpm) {
+    const over = bpm - optimalBpm;
+    tempoFatigue = Math.min(0.55, over * 0.018);
+  }
+
+  const rawClarity = clamp(1.0 - (brassMud + tempoFatigue), 0.4, 1.0);
+  const clarity = clamp(rawClarity * mode.clarityMult, 0.4, 1.0);
+
+  let clarityHint: string | null = null;
+  if (brassMud > 0 && brassMud >= tempoFatigue) {
+    clarityHint = 'Brass Mud: add Chamber Cello or Cedar Hall Acoustics to ground French Horns.';
+  } else if (tempoFatigue > 0) {
+    clarityHint = `Tempo Fatigue: above ${optimalBpm} BPM optimal threshold — lower Tempo or upgrade Precision.`;
+  }
+
+  // 5. Era, Acclaim, and Boost multipliers (Boost capped at 2x, never stacks)
+  const acclaimMult = 1 + acclaim * 0.25;
+  const eraMult = era.baseMult * acclaimMult;
+  const boostMult = state.patronUnlocked || adBoostRemainingSec > 0 ? 2.0 : 1.0;
+
+  const resPerSec = baseRate * harmonyMult * tempoMult * clarity * eraMult * boostMult;
+
+  // 6. Movement Mastery progression
+  const harpBonus = 1 + voices.harp * 0.08;
+  const voiceMasteryBonus = 1 + Math.max(0, activeVoiceCount - 1) * 0.08;
+  const dynamicsMult = 1 + upgrades.dynamics * 0.2;
+  const clarityFactor = 0.5 + 0.5 * clarity;
+  const masteryPerSec =
+    BASE_MASTERY_PER_SEC *
+    mode.masteryMult *
+    harpBonus *
+    voiceMasteryBonus *
+    dynamicsMult *
+    clarityFactor;
+
+  const secondsToFullMastery =
+    mastery >= 100 ? 0 : masteryPerSec <= 0 ? Infinity : (100 - mastery) / masteryPerSec;
+
+  const offlineCapSec = BASE_OFFLINE_CAP_SEC + upgrades.offstage * OFFSTAGE_CAP_BONUS_SEC;
+  const premiereReady = mastery >= 100 || runResonance >= era.premiereResonanceGoal;
+  const acclaimPreview = premiereReady
+    ? computePremiereReward(mastery, runResonance, upgrades.baton)
+    : 0;
+
+  return {
+    bpm,
+    optimalBpm,
+    modeId: mode.id,
+    era,
+    isEncore,
+    baseRate,
+    harmonyMult,
+    tempoMult,
+    clarity,
+    eraMult,
+    acclaimMult,
+    boostMult,
+    resPerSec,
+    masteryPerSec,
+    secondsToFullMastery,
+    canPremiere: premiereReady,
+    acclaimPreview,
+    offlineCapSec,
+    polyrhythmActive,
+    activeVoiceCount,
+    brassWeight,
+    groundingWeight,
+    brassMud,
+    tempoFatigue,
+    clarityHint,
+  };
+}
+
+function advanceStateByDuration(state: GameState, seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+
+  const applySlice = (sliceSec: number): void => {
+    const metrics = computeMetrics(state);
+    const resGain = metrics.resPerSec * sliceSec;
+    state.resonance = finiteNonNegative(state.resonance, 0) + resGain;
+    state.runResonance = finiteNonNegative(state.runResonance, 0) + resGain;
+    state.totalResonance = finiteNonNegative(state.totalResonance, 0) + resGain;
+    state.mastery = clamp(
+      finiteNonNegative(state.mastery, 0) + metrics.masteryPerSec * sliceSec,
+      0,
+      100
+    );
+  };
+
+  if (state.patronUnlocked || state.adBoostRemainingSec <= 0) {
+    applySlice(seconds);
+    return 0;
+  }
+
+  const boostUsed = Math.min(seconds, state.adBoostRemainingSec);
+  const unboosted = seconds - boostUsed;
+
+  applySlice(boostUsed);
+  state.adBoostRemainingSec = Math.max(0, state.adBoostRemainingSec - boostUsed);
+
+  if (unboosted > 0) {
+    applySlice(unboosted);
+  }
+
+  return boostUsed;
+}
+
+export function tick(state: GameState, dtSeconds: number): void {
+  if (!Number.isFinite(dtSeconds) || dtSeconds <= 0) return;
+  advanceStateByDuration(state, dtSeconds);
+}
+
+export function simulateOffline(state: GameState, elapsedSeconds: number): OfflineSummary {
+  const masteryBefore = clamp(finiteNonNegative(state.mastery, 0), 0, 100);
+  if (!Number.isFinite(elapsedSeconds) || elapsedSeconds <= 0) {
+    return {
+      requestedSeconds: Number.isFinite(elapsedSeconds) ? Math.max(0, elapsedSeconds) : 0,
+      appliedSeconds: 0,
+      capped: false,
+      resonanceGained: 0,
+      masteryBefore,
+      masteryAfter: masteryBefore,
+      hitFullMastery: false,
+      boostUsedSeconds: 0,
+    };
+  }
+
+  const metricsBefore = computeMetrics(state);
+  const appliedSeconds = Math.min(elapsedSeconds, metricsBefore.offlineCapSec);
+  const capped = elapsedSeconds > metricsBefore.offlineCapSec;
+  const resonanceBefore = finiteNonNegative(state.resonance, 0);
+
+  const boostUsedSeconds = advanceStateByDuration(state, appliedSeconds);
+
+  const masteryAfter = clamp(finiteNonNegative(state.mastery, 0), 0, 100);
+  const resonanceGained = Math.max(0, state.resonance - resonanceBefore);
+
+  return {
+    requestedSeconds: elapsedSeconds,
+    appliedSeconds,
+    capped,
+    resonanceGained,
+    masteryBefore,
+    masteryAfter,
+    hitFullMastery: masteryBefore < 100 && masteryAfter >= 100,
+    boostUsedSeconds,
+  };
+}
+
+export function canPremiere(state: GameState): boolean {
+  const { era } = getEraDef(state.eraIndex);
+  return (
+    finiteNonNegative(state.mastery, 0) >= 100 ||
+    finiteNonNegative(state.runResonance, 0) >= era.premiereResonanceGoal
+  );
+}
+
+export function premiere(state: GameState): PremiereResult | null {
+  if (!canPremiere(state)) return null;
+
+  const metrics = computeMetrics(state);
+  const acclaimGained = metrics.acclaimPreview;
+  const previousEraIndex = Math.max(0, Math.floor(finiteNonNegative(state.eraIndex, 0)));
+  const newEraIndex = previousEraIndex + 1;
+  const { era: newEra, isEncore } = getEraDef(newEraIndex);
+
+  state.resonance = 0;
+  state.runResonance = 0;
+  state.mastery = 0;
+  state.acclaim = finiteNonNegative(state.acclaim, 0) + acclaimGained;
+  state.eraIndex = newEraIndex;
+  state.premieres = Math.max(0, Math.floor(finiteNonNegative(state.premieres, 0))) + 1;
+  state.voices = createInitialVoices();
+  state.upgrades = createInitialUpgrades();
+
+  return {
+    acclaimGained,
+    totalAcclaim: state.acclaim,
+    previousEraIndex,
+    newEraIndex,
+    newEra,
+    premieres: state.premieres,
+    isEncore,
+  };
+}
+
+export function serializeState(state: GameState, nowMs = Date.now()): string {
+  const safeNow = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  const snapshot: GameState = {
+    ...deserializeState(null, safeNow),
+    ...state,
+    schemaVersion: 1,
+    lastSavedAt: safeNow,
+    voices: normalizeVoices(state.voices),
+    upgrades: normalizeUpgrades(state.upgrades),
+  };
+  return JSON.stringify(snapshot);
+}
+
+export function deserializeState(raw: string | null, nowMs = Date.now()): GameState {
+  const defaults = createInitialState(nowMs);
+  if (!raw || typeof raw !== 'string') {
+    return defaults;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return defaults;
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return defaults;
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const theme: ThemeMode = obj.theme === 'concert' ? 'concert' : 'ivory';
+  const mode: ModeId =
+    typeof obj.mode === 'string' && MODE_ORDER.includes(obj.mode as ModeId)
+      ? (obj.mode as ModeId)
+      : defaults.mode;
+
+  const bpm =
+    typeof obj.bpm === 'number' && Number.isFinite(obj.bpm)
+      ? clamp(Math.round(obj.bpm), MIN_BPM, MAX_BPM)
+      : defaults.bpm;
+
+  const eraIndex =
+    typeof obj.eraIndex === 'number' && Number.isFinite(obj.eraIndex)
+      ? clamp(Math.floor(obj.eraIndex), 0, 10_000)
+      : defaults.eraIndex;
+
+  const premieres =
+    typeof obj.premieres === 'number' && Number.isFinite(obj.premieres)
+      ? Math.max(0, Math.floor(obj.premieres))
+      : defaults.premieres;
+
+  const lastSavedAt =
+    typeof obj.lastSavedAt === 'number' && Number.isFinite(obj.lastSavedAt) && obj.lastSavedAt > 0
+      ? obj.lastSavedAt
+      : defaults.lastSavedAt;
+
+  return {
+    schemaVersion: 1,
+    lastSavedAt,
+    theme,
+    soundEnabled: typeof obj.soundEnabled === 'boolean' ? obj.soundEnabled : defaults.soundEnabled,
+    notificationsEnabled:
+      typeof obj.notificationsEnabled === 'boolean'
+        ? obj.notificationsEnabled
+        : defaults.notificationsEnabled,
+    hapticsEnabled:
+      typeof obj.hapticsEnabled === 'boolean' ? obj.hapticsEnabled : defaults.hapticsEnabled,
+    patronUnlocked:
+      typeof obj.patronUnlocked === 'boolean' ? obj.patronUnlocked : defaults.patronUnlocked,
+    adBoostRemainingSec: clamp(
+      finiteNonNegative(obj.adBoostRemainingSec, 0),
+      0,
+      MAX_AD_BOOST_SEC
+    ),
+    mastery: clamp(finiteNonNegative(obj.mastery, 0), 0, 100),
+    resonance: finiteNonNegative(obj.resonance, 0),
+    runResonance: finiteNonNegative(obj.runResonance, 0),
+    totalResonance: finiteNonNegative(obj.totalResonance, 0),
+    acclaim: finiteNonNegative(obj.acclaim, 0),
+    eraIndex,
+    premieres,
+    bpm,
+    mode,
+    voices: normalizeVoices(obj.voices),
+    upgrades: normalizeUpgrades(obj.upgrades),
+  };
+}
+
+export function formatNumber(value: number): string {
+  if (!Number.isFinite(value)) return '0';
+  const sign = value < 0 ? '-' : '';
+  const abs = Math.abs(value);
+
+  if (abs === 0) return '0';
+  if (abs < 10) return `${sign}${abs.toFixed(2)}`;
+  if (abs < 100) return `${sign}${abs.toFixed(1)}`;
+  if (abs < 1000) return `${sign}${Math.floor(abs)}`;
+
+  const suffixes = ['', 'K', 'M', 'B', 'T', 'Qa', 'Qi'];
+  const tier = Math.min(suffixes.length - 1, Math.floor(Math.log10(abs) / 3));
+  const scaled = abs / Math.pow(1000, tier);
+  const decimals = scaled >= 100 ? 0 : scaled >= 10 ? 1 : 2;
+  return `${sign}${scaled.toFixed(decimals)}${suffixes[tier]}`;
+}
+
+export function formatDuration(seconds: number): string {
+  if (seconds === Infinity) return '∞';
+  if (!Number.isFinite(seconds) || seconds <= 0) return '0s';
+
+  const total = Math.floor(seconds);
+  if (total === 0) return '1s';
+
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const secs = total % 60;
+
+  if (hours > 0) {
+    return minutes > 0 ? `${hours}h ${minutes}m` : `${hours}h`;
+  }
+  if (minutes > 0) {
+    return secs > 0 ? `${minutes}m ${secs}s` : `${minutes}m`;
+  }
+  return `${secs}s`;
+}

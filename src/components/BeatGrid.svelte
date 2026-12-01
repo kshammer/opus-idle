@@ -1,0 +1,173 @@
+<script lang="ts">
+  import { MODES, VOICES, VOICE_ORDER } from '../engine/data';
+  import type { GameState, Metrics } from '../engine/types';
+
+  interface Props {
+    gameState: GameState;
+    metrics: Metrics;
+    currentStep: number;
+    currentMeasure: number;
+  }
+
+  let { gameState, metrics, currentStep, currentMeasure }: Props = $props();
+
+  const STEPS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
+
+  let modeDef = $derived(MODES[gameState.mode] ?? MODES.c_major);
+  let barNumber = $derived((currentMeasure % 4) + 1);
+</script>
+
+<section class="card beat-grid-card" aria-label="Orchestra Beat Grid">
+  <div class="beat-header">
+    <div class="beat-title-group">
+      <span class="serif beat-era">{metrics.era.name}</span>
+      <span class="muted-text beat-meta tabular">
+        {modeDef.name} ({modeDef.tag}) · {gameState.bpm} BPM
+      </span>
+    </div>
+    <span class="badge tabular" aria-label="Current measure and step">
+      Bar {barNumber}/4 · {(currentStep % 16) + 1}
+    </span>
+  </div>
+
+  <div class="grid-rows" role="grid" aria-label="16-step voice rhythm grid">
+    {#each VOICE_ORDER as voiceId (voiceId)}
+      {@const def = VOICES[voiceId]}
+      {@const level = gameState.voices[voiceId] ?? 0}
+      {@const unlocked = level >= 1}
+      {@const isFlutePoly = voiceId === 'flute' && metrics.polyrhythmActive}
+      <div class="voice-row" class:locked={!unlocked}>
+        <div class="voice-label">
+          <span class="voice-short">{def.shortName}</span>
+          <span class="voice-lvl tabular">{unlocked ? `L${level}` : '—'}</span>
+        </div>
+        <div class="steps-track">
+          {#each STEPS as step (step)}
+            {@const hasNote = def.steps.includes(step)}
+            {@const isNow = step === currentStep}
+            {@const isTriggering = unlocked && hasNote && isNow}
+            <div
+              class="step-cell"
+              class:quarter={step % 4 === 0}
+              class:has-note={hasNote}
+              class:unlocked
+              class:playhead={isNow}
+              class:triggering={isTriggering}
+              class:polyrhythm={isFlutePoly && hasNote}
+            ></div>
+          {/each}
+        </div>
+      </div>
+    {/each}
+  </div>
+</section>
+
+<style>
+  .beat-grid-card {
+    padding: 11px 13px;
+  }
+
+  .beat-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 9px;
+  }
+
+  .beat-title-group {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .beat-era {
+    font-size: 0.92rem;
+    font-weight: 700;
+    line-height: 1.2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .beat-meta {
+    font-size: 0.75rem;
+  }
+
+  .grid-rows {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .voice-row {
+    display: grid;
+    grid-template-columns: 62px 1fr;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .voice-row.locked {
+    opacity: 0.45;
+  }
+
+  .voice-label {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 4px;
+    font-size: 0.73rem;
+  }
+
+  .voice-short {
+    font-weight: 600;
+    color: var(--ink);
+  }
+
+  .voice-lvl {
+    font-size: 0.68rem;
+    color: var(--muted);
+  }
+
+  .steps-track {
+    display: grid;
+    grid-template-columns: repeat(16, 1fr);
+    gap: 2px;
+  }
+
+  .step-cell {
+    height: 12px;
+    border-radius: 3px;
+    background-color: var(--card-subtle);
+    border: 1px solid var(--border);
+    transition: background-color 110ms ease, border-color 110ms ease, opacity 110ms ease;
+  }
+
+  .step-cell.quarter {
+    border-color: color-mix(in srgb, var(--border) 70%, var(--muted) 30%);
+  }
+
+  .step-cell.has-note.unlocked {
+    background-color: var(--slate-soft);
+    border-color: color-mix(in srgb, var(--slate) 35%, var(--border) 65%);
+  }
+
+  .step-cell.has-note.unlocked.polyrhythm {
+    background-color: var(--positive-soft);
+    border-color: color-mix(in srgb, var(--positive) 40%, var(--border) 60%);
+  }
+
+  .step-cell.playhead {
+    border-color: var(--accent);
+  }
+
+  .step-cell.triggering {
+    background-color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .step-cell.triggering.polyrhythm {
+    background-color: var(--positive);
+    border-color: var(--positive);
+  }
+</style>

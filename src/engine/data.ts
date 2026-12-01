@@ -1,0 +1,286 @@
+import type { EraDef, ModeDef, ModeId, UpgradeDef, UpgradeId, VoiceDef, VoiceId } from './types';
+
+export const MIN_BPM = 60;
+export const MAX_BPM = 140;
+export const DEFAULT_BPM = 84;
+
+export const MAX_AD_BOOST_SEC = 43_200; // 12 hours
+export const REWARDED_BOOST_CHUNK_SEC = 14_400; // 4 hours
+export const BASE_OFFLINE_CAP_SEC = 43_200; // 12 hours
+export const OFFSTAGE_CAP_BONUS_SEC = 7_200; // +2 hours per level, max 24h at level 6
+
+export const BASE_MASTERY_PER_SEC = 100 / 9000; // ~2.5 hours at 1.0x baseline
+
+export const VOICE_ORDER: readonly VoiceId[] = [
+  'metronome',
+  'cello',
+  'violin',
+  'flute',
+  'horn',
+  'harp',
+];
+
+export const VOICES: Record<VoiceId, VoiceDef> = {
+  metronome: {
+    id: 'metronome',
+    name: 'Pulse Metronome',
+    shortName: 'Pulse',
+    section: 'Pulse',
+    role: 'Tempo anchor & steady quarter-note beat',
+    baseOutput: 1.0,
+    baseCost: 10,
+    costGrowth: 1.15,
+    groundingWeight: 0.3,
+    brassWeight: 0,
+    initialLevel: 1,
+    steps: [0, 4, 8, 12],
+  },
+  cello: {
+    id: 'cello',
+    name: 'Chamber Cello',
+    shortName: 'Cello',
+    section: 'Strings',
+    role: 'Warm bass foundation; grounds Brass Mud',
+    baseOutput: 4.5,
+    baseCost: 15,
+    costGrowth: 1.18,
+    groundingWeight: 2.2,
+    brassWeight: 0,
+    initialLevel: 0,
+    steps: [0, 8],
+  },
+  violin: {
+    id: 'violin',
+    name: 'Solo Violin',
+    shortName: 'Violin',
+    section: 'Strings',
+    role: 'Melodic arpeggio; strong synergy with Cello',
+    baseOutput: 14,
+    baseCost: 90,
+    costGrowth: 1.2,
+    groundingWeight: 1.1,
+    brassWeight: 0,
+    initialLevel: 0,
+    steps: [0, 2, 4, 6, 8, 10, 12, 14],
+  },
+  flute: {
+    id: 'flute',
+    name: 'Concert Flute',
+    shortName: 'Flute',
+    section: 'Woodwinds',
+    role: 'Unlocks 3:2 Polyrhythm with Violin or Cello',
+    baseOutput: 42,
+    baseCost: 380,
+    costGrowth: 1.22,
+    groundingWeight: 0.9,
+    brassWeight: 0,
+    initialLevel: 0,
+    steps: [0, 6, 12],
+  },
+  horn: {
+    id: 'horn',
+    name: 'French Horn',
+    shortName: 'Horn',
+    section: 'Brass',
+    role: 'High power; creates Mud if Brass outweighs Strings & Acoustics',
+    baseOutput: 150,
+    baseCost: 1400,
+    costGrowth: 1.24,
+    groundingWeight: 0,
+    brassWeight: 3.0,
+    initialLevel: 0,
+    steps: [0, 8],
+  },
+  harp: {
+    id: 'harp',
+    name: 'Harp & Timpani',
+    shortName: 'Harp',
+    section: 'Percussion',
+    role: 'Boosts Resonance & Movement Mastery speed',
+    baseOutput: 480,
+    baseCost: 5500,
+    costGrowth: 1.26,
+    groundingWeight: 1.4,
+    brassWeight: 0,
+    initialLevel: 0,
+    steps: [1, 5, 9, 13],
+  },
+};
+
+export const UPGRADE_ORDER: readonly UpgradeId[] = [
+  'precision',
+  'acoustics',
+  'counterpoint',
+  'dynamics',
+  'offstage',
+  'baton',
+];
+
+export const UPGRADES: Record<UpgradeId, UpgradeDef> = {
+  precision: {
+    id: 'precision',
+    name: 'Ensemble Precision',
+    category: 'Technique',
+    description: 'Raises optimal Tempo threshold by +8 BPM per level.',
+    baseCost: 45,
+    costGrowth: 2.2,
+    maxLevel: 7,
+  },
+  acoustics: {
+    id: 'acoustics',
+    name: 'Cedar Hall Acoustics',
+    category: 'Hall',
+    description: 'Adds +3.5 acoustic grounding per level to absorb Brass Mud.',
+    baseCost: 120,
+    costGrowth: 2.3,
+    maxLevel: 8,
+  },
+  counterpoint: {
+    id: 'counterpoint',
+    name: 'Counterpoint Theory',
+    category: 'Technique',
+    description: 'Boosts voice-pair & polyrhythm Harmony bonus by +15% per level.',
+    baseCost: 80,
+    costGrowth: 2.1,
+    maxLevel: 8,
+  },
+  dynamics: {
+    id: 'dynamics',
+    name: 'Expressive Dynamics',
+    category: 'Technique',
+    description: 'Speeds up Movement Mastery progression by +20% per level.',
+    baseCost: 180,
+    costGrowth: 2.3,
+    maxLevel: 6,
+  },
+  offstage: {
+    id: 'offstage',
+    name: 'Offstage Rehearsal',
+    category: 'Hall',
+    description: 'Extends offline rehearsal cap by +2h per level (up to 24h).',
+    baseCost: 90,
+    costGrowth: 2.4,
+    maxLevel: 6,
+  },
+  baton: {
+    id: 'baton',
+    name: "Conductor's Baton",
+    category: 'Hall',
+    description: 'Increases Acclaim earned on Premiere by +15% per level.',
+    baseCost: 450,
+    costGrowth: 2.6,
+    maxLevel: 5,
+  },
+};
+
+export const MODE_ORDER: readonly ModeId[] = ['c_major', 'd_dorian', 'a_minor', 'f_lydian'];
+
+export const MODES: Record<ModeId, ModeDef> = {
+  c_major: {
+    id: 'c_major',
+    name: 'C Major',
+    tag: 'Balanced',
+    summary: '+10% Clarity buffer',
+    tonicMidi: 60, // C4
+    scaleSemitones: [0, 2, 4, 5, 7, 9, 11, 12],
+    clarityMult: 1.1,
+    polyrhythmMult: 1.0,
+    masteryMult: 1.0,
+    harmonyMult: 1.0,
+    harmonyCap: 3.5,
+    tempoThresholdOffset: 0,
+  },
+  d_dorian: {
+    id: 'd_dorian',
+    name: 'D Dorian',
+    tag: 'Polyrhythmic',
+    summary: '+25% Polyrhythm bonus',
+    tonicMidi: 62, // D4
+    scaleSemitones: [0, 2, 3, 5, 7, 9, 10, 12],
+    clarityMult: 1.0,
+    polyrhythmMult: 1.25,
+    masteryMult: 1.0,
+    harmonyMult: 1.0,
+    harmonyCap: 3.5,
+    tempoThresholdOffset: 0,
+  },
+  a_minor: {
+    id: 'a_minor',
+    name: 'A Minor',
+    tag: 'Reflective',
+    summary: '+30% Mastery speed',
+    tonicMidi: 57, // A3
+    scaleSemitones: [0, 2, 3, 5, 7, 8, 10, 12],
+    clarityMult: 1.0,
+    polyrhythmMult: 1.0,
+    masteryMult: 1.3,
+    harmonyMult: 1.0,
+    harmonyCap: 3.5,
+    tempoThresholdOffset: 0,
+  },
+  f_lydian: {
+    id: 'f_lydian',
+    name: 'F Lydian',
+    tag: 'Expansive',
+    summary: '+20% Harmony, -8 BPM limit',
+    tonicMidi: 65, // F4
+    scaleSemitones: [0, 2, 4, 6, 7, 9, 11, 12],
+    clarityMult: 1.0,
+    polyrhythmMult: 1.0,
+    masteryMult: 1.0,
+    harmonyMult: 1.2,
+    harmonyCap: 4.2,
+    tempoThresholdOffset: -8,
+  },
+};
+
+export const ERAS: readonly EraDef[] = [
+  {
+    index: 0,
+    roman: 'I',
+    name: 'I. Chamber Prelude',
+    baseMult: 1.0,
+    harmonyBonus: 0,
+    tempoThresholdBonus: 0,
+    polyrhythmBonus: 0,
+    premiereResonanceGoal: 25_000,
+    chordProgression: [0, 3, 4, 0],
+    ruleText: 'Intimate acoustic baseline (1.00× Era output).',
+  },
+  {
+    index: 1,
+    roman: 'II',
+    name: 'II. Baroque Counterpoint',
+    baseMult: 1.5,
+    harmonyBonus: 0.15,
+    tempoThresholdBonus: 0,
+    polyrhythmBonus: 0,
+    premiereResonanceGoal: 120_000,
+    chordProgression: [0, 4, 5, 2],
+    ruleText: '1.50× Era output & +15% Counterpoint Harmony.',
+  },
+  {
+    index: 2,
+    roman: 'III',
+    name: 'III. Classical Sonata',
+    baseMult: 2.25,
+    harmonyBonus: 0.15,
+    tempoThresholdBonus: 8,
+    polyrhythmBonus: 0,
+    premiereResonanceGoal: 600_000,
+    chordProgression: [0, 1, 4, 0],
+    ruleText: '2.25× Era output, +15% Harmony, +8 BPM Precision.',
+  },
+  {
+    index: 3,
+    roman: 'IV',
+    name: 'IV. Minimalist Polyrhythm',
+    baseMult: 3.5,
+    harmonyBonus: 0.2,
+    tempoThresholdBonus: 10,
+    polyrhythmBonus: 0.25,
+    premiereResonanceGoal: 3_000_000,
+    chordProgression: [0, 5, 3, 4],
+    ruleText: '3.50× Era output, +25% Polyrhythm, +10 BPM Precision.',
+  },
+];
