@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FORM_ORDER, HALLS } from '../engine/data';
+import { FORM_ORDER, HALLS, PIECE_ORDER } from '../engine/data';
 import { createInitialState } from '../engine/sim';
+import {
+  getPieceSectionLabel,
+  getPieceStepCount,
+  getPieceVoiceSteps,
+} from './repertoire';
 import {
   createOrchestraSynth,
   getActiveArticulation,
@@ -948,5 +953,148 @@ describe('Orchestra Synthesizer', () => {
       expect(() => synth.triggerStep(0, 0, state)).not.toThrow();
       expect(() => synth.triggerStep(1, 0, state)).not.toThrow();
     }
+  });
+
+  it('synthesizes all 8 Concert Repertoire pieces across 16 bars with distinct fingerprints, 3/4 meters, and zero leaked nodes', async () => {
+    const {
+      MockAudioContext,
+      createdOscillators,
+      createdOscNodes,
+      createdGains,
+      createdFilters,
+      createdPanners,
+    } = createMockAudioContext();
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    const synth = createOrchestraSynth();
+    await synth.setEnabled(true);
+
+    // Verify 12-step triple meter on Gymnopedie Drift & Valse Triste, 16-step on the other 6
+    expect(getPieceStepCount('gymnopedie_drift')).toBe(12);
+    expect(getPieceStepCount('valse_triste')).toBe(12);
+    for (const pieceId of PIECE_ORDER) {
+      if (pieceId !== 'gymnopedie_drift' && pieceId !== 'valse_triste') {
+        expect(getPieceStepCount(pieceId)).toBe(16);
+      }
+      // Every piece has 4 distinct section labels across bars 0, 4, 8, 12
+      const sectionLabels = new Set([
+        getPieceSectionLabel(pieceId, 0),
+        getPieceSectionLabel(pieceId, 4),
+        getPieceSectionLabel(pieceId, 8),
+        getPieceSectionLabel(pieceId, 12),
+      ]);
+      expect(sectionLabels.size).toBe(4);
+    }
+
+    const fingerprints = new Map<string, string>();
+    const baseBusGains = createdGains.length;
+    const baseBusFilters = createdFilters.length;
+    const baseBusPanners = createdPanners.length;
+
+    for (const pieceId of PIECE_ORDER) {
+      const state = createInitialState();
+      state.unlockedPieces = [...PIECE_ORDER];
+      state.piece = pieceId;
+      state.voices = {
+        metronome: 1,
+        cello: 1,
+        violin: 1,
+        flute: 1,
+        horn: 1,
+        harp: 1,
+      };
+      state.unlockedChairs = ['contrabass', 'clarinet', 'celesta'];
+      state.activeChairs = ['contrabass', 'clarinet', 'celesta'];
+
+      const stepsPerBar = getPieceStepCount(pieceId);
+      const pieceEvents: string[] = [];
+
+      for (let measure = 0; measure < 16; measure++) {
+        // Verify getPieceVoiceSteps returns strictly valid step indices inside [0, stepsPerBar)
+        for (const v of ['metronome', 'cello', 'violin', 'flute', 'horn', 'harp'] as const) {
+          for (const s of getPieceVoiceSteps(pieceId, 'strophic', v, measure)) {
+            expect(s).toBeGreaterThanOrEqual(0);
+            expect(s).toBeLessThan(stepsPerBar);
+          }
+        }
+        for (let step = 0; step < stepsPerBar; step++) {
+          const before = createdOscillators.length;
+          expect(() => synth.triggerStep(step, measure, state)).not.toThrow();
+          const emitted = createdOscillators.slice(before);
+          for (const osc of emitted) {
+            expect(Number.isFinite(osc.freq)).toBe(true);
+            expect(osc.freq).toBeGreaterThan(20);
+            expect(osc.started).toBe(true);
+            expect(osc.stopped).toBe(true);
+          }
+          if (emitted.length > 0) {
+            pieceEvents.push(
+              `${measure}:${step}:${emitted.map((o) => Math.round(o.freq)).join(',')}`
+            );
+          }
+        }
+      }
+
+      expect(pieceEvents.length).toBeGreaterThan(30);
+      fingerprints.set(pieceId, pieceEvents.join('|'));
+    }
+
+    // All 8 pieces must produce 8 pairwise-distinct musical fingerprints
+    expect(new Set(fingerprints.values()).size).toBe(PIECE_ORDER.length);
+
+    // Zero leaked audio nodes: every per-note oscillator, filter, gain env, and panner disconnected on end
+    for (const osc of createdOscNodes) {
+      expect(osc.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const g of createdGains.slice(baseBusGains)) {
+      expect(g.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const f of createdFilters.slice(baseBusFilters)) {
+      expect(f.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const p of createdPanners.slice(baseBusPanners)) {
+      expect(p.disconnect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('silences woodblock click when metronomeClickMuted is true and softens click once strings enter', async () => {
+    const { MockAudioContext, createdOscillators, createdGains } = createMockAudioContext();
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    const synth = createOrchestraSynth();
+    await synth.setEnabled(true);
+
+    // 1. Solo Metronome (unmuted) emits full downbeat click
+    const soloMetro = createInitialState();
+    const gainsBeforeSolo = createdGains.length;
+    synth.triggerStep(0, 0, soloMetro);
+    expect(createdOscillators).toHaveLength(1);
+    const soloPeakGain = createdGains[gainsBeforeSolo].gain.linearRampToValueAtTime.mock.calls[0][0];
+
+    // 2. With Cello active (unmuted), Metronome click is automatically softened (0.35x)
+    const ensembleMetro = createInitialState();
+    ensembleMetro.voices.cello = 1;
+    const gainsBeforeSoft = createdGains.length;
+    const oscsBeforeSoft = createdOscillators.length;
+    synth.triggerStep(0, 0, ensembleMetro);
+    // 1 metronome + 2 cello oscillators
+    expect(createdOscillators.length - oscsBeforeSoft).toBe(3);
+    const softenedPeakGain =
+      createdGains[gainsBeforeSoft].gain.linearRampToValueAtTime.mock.calls[0][0];
+    expect(softenedPeakGain).toBeCloseTo(soloPeakGain * 0.35, 6);
+
+    // 3. When metronomeClickMuted is true, woodblock click is completely silenced across all steps
+    const mutedMetro = createInitialState();
+    mutedMetro.metronomeClickMuted = true;
+    const oscsBeforeMuted = createdOscillators.length;
+    for (let step = 0; step < 16; step++) {
+      synth.triggerStep(step, 0, mutedMetro);
+    }
+    expect(createdOscillators).toHaveLength(oscsBeforeMuted);
+
+    // Melodic voices still play normally while metronomeClickMuted is true
+    mutedMetro.voices.cello = 1;
+    synth.triggerStep(0, 0, mutedMetro);
+    expect(createdOscillators.length - oscsBeforeMuted).toBe(2); // cello only, 0 metronome
   });
 });

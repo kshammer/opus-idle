@@ -22,6 +22,16 @@ export type MotifId =
   | 'baroque_trill'
   | 'contrapuntal_inversion';
 
+export type PieceId =
+  | 'morning_prelude'
+  | 'nocturne_velvet'
+  | 'gymnopedie_drift'
+  | 'brandenburg_dialogue'
+  | 'valse_triste'
+  | 'glassworks_pulse'
+  | 'pastoral_horizon'
+  | 'midnight_fantasia';
+
 export type UpgradeId =
   | 'precision'
   | 'acoustics'
@@ -151,6 +161,18 @@ export interface MotifDef {
   tempoThresholdOffset: number;
 }
 
+export interface PieceDef {
+  id: PieceId;
+  title: string;
+  subtitle: string;
+  style: string;
+  mood: string;
+  barsPerCycle: number;
+  stepsPerBar: number;
+  unlockCost: number;
+  suggestedBpm: number;
+}
+
 export interface UpgradeDef {
   id: UpgradeId;
   name: string;
@@ -202,6 +224,10 @@ export interface GameState {
   activeChairs: ChairId[];
   completedEtudes: EtudeId[];
   activeMotif: MotifId | null;
+  piece: PieceId;
+  unlockedPieces: PieceId[];
+  autoSuite: boolean;
+  metronomeClickMuted: boolean;
   voices: Record<VoiceId, number>;
   upgrades: Record<UpgradeId, number>;
 }
@@ -213,6 +239,8 @@ export interface Metrics {
   formId: FormId;
   articulationId: ArticulationId;
   hallId: HallId;
+  pieceId: PieceId;
+  repertoireMult: number;
   activeChairs: ChairId[];
   completedEtudes: EtudeId[];
   claimableEtudes: EtudeId[];

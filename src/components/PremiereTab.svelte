@@ -164,7 +164,7 @@
     </div>
     <p class="era-rule">{metrics.era.ruleText}</p>
     <p class="muted-text tabular">
-      Combined Era × Acclaim multiplier: <strong>×{metrics.eraMult.toFixed(2)}</strong>
+      Combined Era × Acclaim{#if metrics.repertoireMult > 1} × Repertoire (×{metrics.repertoireMult.toFixed(2)}){/if} multiplier: <strong>×{metrics.eraMult.toFixed(2)}</strong>
     </p>
   </section>
 
@@ -193,7 +193,7 @@
       {/if}
     </button>
     <p class="muted-text reset-note">
-      Premiere resets Voices, Upgrades, Resonance, and Mastery while advancing to the next Era and keeping Acclaim, unlocked Musical Forms, unlocked Articulations, unlocked Acoustic Venues, unlocked Principal Chairs, Conservatory Etudes, Encore Motifs, Patron Pass, and Boost time.
+      Premiere resets Voices, Upgrades, Resonance, and Mastery while advancing to the next Era and keeping Acclaim, unlocked Concert Repertoire pieces, unlocked Musical Forms, unlocked Articulations, unlocked Acoustic Venues, unlocked Principal Chairs, Conservatory Etudes, Encore Motifs, Patron Pass, and Boost time.
     </p>
   </section>
 </div>

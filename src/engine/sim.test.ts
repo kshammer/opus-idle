@@ -21,7 +21,11 @@ import {
   MODE_ORDER,
   MOTIFS,
   MOTIF_ORDER,
+  PIECES,
+  PIECE_ORDER,
+  REPERTOIRE_BONUS_PER_EXTRA_PIECE,
   REWARDED_BOOST_CHUNK_SEC,
+  STARTER_PIECES,
   UPGRADES,
   VOICES,
   getFormVoiceSteps,
@@ -35,6 +39,7 @@ import {
   claimEtude,
   computeMetrics,
   createInitialState,
+  cyclePiece,
   deserializeState,
   formatDuration,
   formatNumber,
@@ -49,13 +54,17 @@ import {
   normalizeUnlockedChairs,
   normalizeUnlockedForms,
   normalizeUnlockedHalls,
+  normalizeUnlockedPieces,
   premiere,
   serializeState,
   setActiveMotif,
   setArticulation,
+  setAutoSuite,
   setForm,
   setHall,
+  setMetronomeClickMuted,
   setMode,
+  setPiece,
   setTempo,
   simulateOffline,
   tick,
@@ -65,6 +74,7 @@ import {
   unlockForm,
   unlockHall,
   unlockPatronPass,
+  unlockPiece,
 } from './sim';
 
 describe('Opus Simulation Engine', () => {
@@ -1593,5 +1603,178 @@ describe('Opus Simulation Engine', () => {
         }
       }
     }
+  });
+
+  it('starts with 3 Concert Repertoire pieces unlocked, Auto-Suite enabled, and metronome click unmuted', () => {
+    expect(PIECE_ORDER).toHaveLength(8);
+    expect(STARTER_PIECES).toEqual(['morning_prelude', 'nocturne_velvet', 'gymnopedie_drift']);
+    expect(PIECES.gymnopedie_drift.stepsPerBar).toBe(12);
+    expect(PIECES.valse_triste.stepsPerBar).toBe(12);
+    expect(PIECES.morning_prelude.stepsPerBar).toBe(16);
+
+    const state = createInitialState();
+    expect(state.piece).toBe('morning_prelude');
+    expect(state.unlockedPieces).toEqual(['morning_prelude', 'nocturne_velvet', 'gymnopedie_drift']);
+    expect(state.autoSuite).toBe(true);
+    expect(state.metronomeClickMuted).toBe(false);
+
+    const metrics = computeMetrics(state);
+    expect(metrics.pieceId).toBe('morning_prelude');
+    expect(metrics.repertoireMult).toBe(1);
+  });
+
+  it('unlocks, selects, and cycles Concert Repertoire pieces with wraparound and cost guards', () => {
+    const state = createInitialState();
+
+    // Cannot select locked piece or re-unlock starter piece
+    expect(setPiece(state, 'valse_triste')).toBe(false);
+    expect(state.piece).toBe('morning_prelude');
+    expect(unlockPiece(state, 'nocturne_velvet')).toBe(false);
+
+    // Forward & backward cycling across the 3 starter pieces
+    expect(cyclePiece(state, 1)).toBe('nocturne_velvet');
+    expect(state.piece).toBe('nocturne_velvet');
+    expect(cyclePiece(state, 1)).toBe('gymnopedie_drift');
+    expect(cyclePiece(state, 1)).toBe('morning_prelude'); // forward wraparound
+    expect(cyclePiece(state, -1)).toBe('gymnopedie_drift'); // backward wraparound
+    expect(cyclePiece(state, -1)).toBe('nocturne_velvet');
+
+    // Insufficient & non-finite resonance guards
+    state.resonance = PIECES.brandenburg_dialogue.unlockCost - 1;
+    expect(unlockPiece(state, 'brandenburg_dialogue')).toBe(false);
+    state.resonance = NaN;
+    expect(unlockPiece(state, 'brandenburg_dialogue')).toBe(false);
+    state.resonance = Infinity;
+    expect(unlockPiece(state, 'brandenburg_dialogue')).toBe(false);
+
+    // Unlock deducts cost, appends, and auto-selects
+    state.resonance = PIECES.brandenburg_dialogue.unlockCost + 50;
+    expect(unlockPiece(state, 'brandenburg_dialogue')).toBe(true);
+    expect(state.resonance).toBe(50);
+    expect(state.piece).toBe('brandenburg_dialogue');
+    expect(state.unlockedPieces).toEqual([
+      'morning_prelude',
+      'nocturne_velvet',
+      'gymnopedie_drift',
+      'brandenburg_dialogue',
+    ]);
+
+    // Duplicate unlock does not charge again
+    state.resonance = 1000;
+    expect(unlockPiece(state, 'brandenburg_dialogue')).toBe(false);
+    expect(state.resonance).toBe(1000);
+
+    // Invalid IDs rejected cleanly
+    // @ts-expect-error verifying runtime resilience against invalid piece id
+    expect(setPiece(state, 'moonlight_sonata')).toBe(false);
+    // @ts-expect-error verifying runtime resilience against invalid piece id
+    expect(unlockPiece(state, 'moonlight_sonata')).toBe(false);
+
+    // Auto-Suite and Metronome Click Mute toggles
+    setAutoSuite(state, false);
+    expect(state.autoSuite).toBe(false);
+    setAutoSuite(state, true);
+    expect(state.autoSuite).toBe(true);
+
+    setMetronomeClickMuted(state, true);
+    expect(state.metronomeClickMuted).toBe(true);
+    setMetronomeClickMuted(state, false);
+    expect(state.metronomeClickMuted).toBe(false);
+  });
+
+  it('applies permanent +4% global Repertoire collection bonus equally regardless of active piece and preserves Premiere & legacy saves', () => {
+    const base = createInitialState();
+    base.voices.cello = 2;
+    base.voices.violin = 1;
+    const baseMetrics = computeMetrics(base);
+    expect(baseMetrics.repertoireMult).toBe(1);
+
+    // Unlock all 5 extra pieces (+20% = 1.20x)
+    const state = structuredClone(base);
+    state.resonance = 100_000;
+    const extraPieces = PIECE_ORDER.filter((id) => !STARTER_PIECES.includes(id));
+    expect(extraPieces).toHaveLength(5);
+
+    extraPieces.forEach((pieceId, idx) => {
+      expect(unlockPiece(state, pieceId)).toBe(true);
+      const m = computeMetrics(state);
+      const expectedMult = 1 + (idx + 1) * REPERTOIRE_BONUS_PER_EXTRA_PIECE;
+      expect(m.repertoireMult).toBeCloseTo(expectedMult, 10);
+      expect(m.eraMult).toBeCloseTo(baseMetrics.eraMult * expectedMult, 10);
+      expect(m.resPerSec).toBeCloseTo(baseMetrics.resPerSec * expectedMult, 10);
+      expect(m.masteryPerSec).toBeCloseTo(baseMetrics.masteryPerSec * expectedMult, 10);
+      // 6-term FormulaBar invariant holds strictly
+      expect(m.resPerSec).toBeCloseTo(
+        m.baseRate * m.harmonyMult * m.tempoMult * m.clarity * m.eraMult * m.boostMult,
+        10
+      );
+    });
+
+    // Zero listening penalty: switching between any of the 8 unlocked pieces keeps identical output
+    const fullMetrics = computeMetrics(state);
+    expect(fullMetrics.repertoireMult).toBeCloseTo(1.2, 10);
+    for (const pieceId of PIECE_ORDER) {
+      expect(setPiece(state, pieceId)).toBe(true);
+      const m = computeMetrics(state);
+      expect(m.pieceId).toBe(pieceId);
+      expect(m.repertoireMult).toBeCloseTo(1.2, 10);
+      expect(m.resPerSec).toBeCloseTo(fullMetrics.resPerSec, 10);
+      expect(m.masteryPerSec).toBeCloseTo(fullMetrics.masteryPerSec, 10);
+    }
+
+    // Premiere preserves unlockedPieces, selected piece, autoSuite, and metronomeClickMuted
+    setPiece(state, 'valse_triste');
+    setAutoSuite(state, false);
+    setMetronomeClickMuted(state, true);
+    state.mastery = 100;
+    const premRes = premiere(state);
+    expect(premRes).not.toBeNull();
+    expect(state.piece).toBe('valse_triste');
+    expect(state.unlockedPieces).toEqual([...PIECE_ORDER]);
+    expect(state.autoSuite).toBe(false);
+    expect(state.metronomeClickMuted).toBe(true);
+    expect(computeMetrics(state).repertoireMult).toBeCloseTo(1.2, 10);
+
+    // Legacy v1 save migration without Repertoire fields
+    const legacy = JSON.stringify({
+      schemaVersion: 1,
+      lastSavedAt: 12345,
+      resonance: 500,
+      mode: 'c_major',
+    });
+    const migrated = deserializeState(legacy, 20000);
+    expect(migrated.piece).toBe('morning_prelude');
+    expect(migrated.unlockedPieces).toEqual([...STARTER_PIECES]);
+    expect(migrated.autoSuite).toBe(true);
+    expect(migrated.metronomeClickMuted).toBe(false);
+
+    // Dirty JSON sanitization & round-trip persistence
+    const dirty = JSON.stringify({
+      piece: 'midnight_fantasia', // locked -> falls back to morning_prelude
+      unlockedPieces: ['bogus', 42, 'valse_triste', 'valse_triste'],
+      autoSuite: 'yes',
+      metronomeClickMuted: 1,
+    });
+    const sanitized = deserializeState(dirty, 20000);
+    expect(sanitized.unlockedPieces).toEqual([
+      'morning_prelude',
+      'nocturne_velvet',
+      'gymnopedie_drift',
+      'valse_triste',
+    ]);
+    expect(sanitized.piece).toBe('morning_prelude');
+    expect(sanitized.autoSuite).toBe(true);
+    expect(sanitized.metronomeClickMuted).toBe(false);
+
+    sanitized.piece = 'valse_triste';
+    sanitized.autoSuite = false;
+    sanitized.metronomeClickMuted = true;
+    const roundTrip = deserializeState(serializeState(sanitized, 25000), 25000);
+    expect(roundTrip.piece).toBe('valse_triste');
+    expect(roundTrip.unlockedPieces).toEqual(sanitized.unlockedPieces);
+    expect(roundTrip.autoSuite).toBe(false);
+    expect(roundTrip.metronomeClickMuted).toBe(true);
+
+    expect(normalizeUnlockedPieces('not-an-array')).toEqual([...STARTER_PIECES]);
   });
 });

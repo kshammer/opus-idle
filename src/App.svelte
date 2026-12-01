@@ -1,28 +1,35 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { getPieceStepCount } from './audio/repertoire';
   import { createOrchestraSynth } from './audio/synth';
   import BeatGrid from './components/BeatGrid.svelte';
   import EnsembleTab from './components/EnsembleTab.svelte';
   import FormulaBar from './components/FormulaBar.svelte';
   import HallTab from './components/HallTab.svelte';
+  import NowPlayingBar from './components/NowPlayingBar.svelte';
   import OfflineModal from './components/OfflineModal.svelte';
   import PatronTab from './components/PatronTab.svelte';
   import PremiereModal from './components/PremiereModal.svelte';
   import PremiereTab from './components/PremiereTab.svelte';
+  import RepertoireModal from './components/RepertoireModal.svelte';
   import {
     buyUpgrade,
     buyVoice,
     claimEtude,
     computeMetrics,
     createInitialState,
+    cyclePiece,
     formatNumber,
     grantRewardedBoost,
     premiere,
     setActiveMotif,
     setArticulation,
+    setAutoSuite,
     setForm,
     setHall,
+    setMetronomeClickMuted,
     setMode,
+    setPiece,
     setTempo,
     simulateOffline,
     tick,
@@ -32,6 +39,7 @@
     unlockForm,
     unlockHall,
     unlockPatronPass,
+    unlockPiece,
   } from './engine/sim';
   import type {
     ArticulationId,
@@ -43,6 +51,7 @@
     ModeId,
     MotifId,
     OfflineSummary,
+    PieceId,
     PremiereResult,
     ThemeMode,
     UpgradeId,
@@ -70,6 +79,7 @@
   let currentMeasure = $state(0);
   let offlineSummary = $state<OfflineSummary | null>(null);
   let premiereResult = $state<PremiereResult | null>(null);
+  let repertoireOpen = $state(false);
   let statusMessage = $state<string | null>(null);
 
   let metrics = $derived(computeMetrics(gameState));
@@ -123,9 +133,21 @@
       stepTimer = setTimeout(() => {
         if (destroyed) return;
         if (document.visibilityState !== 'hidden') {
-          const next = (currentStep + 1) % 16;
+          const useLegacyFormSteps =
+            gameState.piece === 'morning_prelude' && gameState.form !== 'strophic';
+          const stepsPerBar = useLegacyFormSteps ? 16 : getPieceStepCount(gameState.piece);
+          const next = (currentStep + 1) % stepsPerBar;
           if (next === 0) {
-            currentMeasure += 1;
+            const nextMeasure = currentMeasure + 1;
+            if (
+              nextMeasure % 16 === 0 &&
+              gameState.autoSuite &&
+              gameState.unlockedPieces.length > 1
+            ) {
+              cyclePiece(gameState, 1);
+              persistNow();
+            }
+            currentMeasure = nextMeasure;
           }
           currentStep = next;
           synth.triggerStep(currentStep, currentMeasure, gameState);
@@ -329,6 +351,44 @@
     }
   }
 
+  function handleSelectPiece(pieceId: PieceId): void {
+    if (setPiece(gameState, pieceId)) {
+      currentStep = 0;
+      currentMeasure = 0;
+      void tapHaptic(gameState.hapticsEnabled);
+      persistNow();
+    }
+  }
+
+  function handleUnlockPiece(pieceId: PieceId): void {
+    if (unlockPiece(gameState, pieceId)) {
+      currentStep = 0;
+      currentMeasure = 0;
+      void successHaptic(gameState.hapticsEnabled);
+      persistNow();
+    }
+  }
+
+  function handleCyclePiece(direction: 1 | -1): void {
+    cyclePiece(gameState, direction);
+    currentStep = 0;
+    currentMeasure = 0;
+    void tapHaptic(gameState.hapticsEnabled);
+    persistNow();
+  }
+
+  function handleToggleAutoSuite(): void {
+    setAutoSuite(gameState, !gameState.autoSuite);
+    void tapHaptic(gameState.hapticsEnabled);
+    persistNow();
+  }
+
+  function handleToggleMetronomeMute(): void {
+    setMetronomeClickMuted(gameState, !gameState.metronomeClickMuted);
+    void tapHaptic(gameState.hapticsEnabled);
+    persistNow();
+  }
+
   async function handleToggleSound(): Promise<void> {
     const next = !gameState.soundEnabled;
     gameState.soundEnabled = next;
@@ -416,6 +476,7 @@
     currentMeasure = 0;
     offlineSummary = null;
     premiereResult = null;
+    repertoireOpen = false;
     await synth.setEnabled(false);
     await cancelMasteryReminder();
     await saveGameState(gameState);
@@ -460,6 +521,15 @@
   </header>
 
   <main class="main-content">
+    <NowPlayingBar
+      {gameState}
+      {currentMeasure}
+      onPrevPiece={() => handleCyclePiece(-1)}
+      onNextPiece={() => handleCyclePiece(1)}
+      onOpenRepertoire={() => (repertoireOpen = true)}
+      onToggleAutoSuite={handleToggleAutoSuite}
+    />
+
     <BeatGrid
       {gameState}
       {metrics}
@@ -580,6 +650,18 @@
     <PremiereModal
       result={premiereResult}
       onDismiss={() => (premiereResult = null)}
+    />
+  {/if}
+
+  {#if repertoireOpen}
+    <RepertoireModal
+      {gameState}
+      {metrics}
+      onSelectPiece={handleSelectPiece}
+      onUnlockPiece={handleUnlockPiece}
+      onToggleAutoSuite={handleToggleAutoSuite}
+      onToggleMetronomeMute={handleToggleMetronomeMute}
+      onDismiss={() => (repertoireOpen = false)}
     />
   {/if}
 </div>

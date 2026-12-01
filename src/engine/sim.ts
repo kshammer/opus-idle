@@ -22,7 +22,11 @@ import {
   MODE_ORDER,
   MOTIFS,
   OFFSTAGE_CAP_BONUS_SEC,
+  PIECES,
+  PIECE_ORDER,
+  REPERTOIRE_BONUS_PER_EXTRA_PIECE,
   REWARDED_BOOST_CHUNK_SEC,
+  STARTER_PIECES,
   UPGRADES,
   UPGRADE_ORDER,
   VOICES,
@@ -40,6 +44,7 @@ import type {
   ModeId,
   MotifId,
   OfflineSummary,
+  PieceId,
   PremiereResult,
   ThemeMode,
   UpgradeId,
@@ -208,6 +213,18 @@ export function normalizeCompletedEtudes(raw: unknown): EtudeId[] {
   return ETUDE_ORDER.filter((id) => completed.has(id));
 }
 
+export function normalizeUnlockedPieces(raw: unknown): PieceId[] {
+  const unlocked = new Set<PieceId>(STARTER_PIECES);
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string' && PIECE_ORDER.includes(item as PieceId)) {
+        unlocked.add(item as PieceId);
+      }
+    }
+  }
+  return PIECE_ORDER.filter((id) => unlocked.has(id));
+}
+
 export function normalizeActiveMotif(
   raw: unknown,
   completedEtudes: readonly EtudeId[]
@@ -286,6 +303,10 @@ export function createInitialState(nowMs = Date.now()): GameState {
     activeChairs: [],
     completedEtudes: [],
     activeMotif: null,
+    piece: 'morning_prelude',
+    unlockedPieces: [...STARTER_PIECES],
+    autoSuite: true,
+    metronomeClickMuted: false,
     voices: createInitialVoices(),
     upgrades: createInitialUpgrades(),
   };
@@ -491,6 +512,52 @@ export function setActiveMotif(state: GameState, motifId: MotifId | null): boole
   return true;
 }
 
+export function unlockPiece(state: GameState, pieceId: PieceId): boolean {
+  const def = PIECES[pieceId];
+  if (!def) return false;
+  const unlocked = normalizeUnlockedPieces(state.unlockedPieces);
+  state.unlockedPieces = unlocked;
+  if (unlocked.includes(pieceId)) return false;
+
+  if (!Number.isFinite(state.resonance) || state.resonance < def.unlockCost) {
+    return false;
+  }
+
+  state.resonance -= def.unlockCost;
+  state.unlockedPieces = normalizeUnlockedPieces([...unlocked, pieceId]);
+  state.piece = pieceId;
+  return true;
+}
+
+export function setPiece(state: GameState, pieceId: PieceId): boolean {
+  if (!PIECES[pieceId]) return false;
+  const unlocked = normalizeUnlockedPieces(state.unlockedPieces);
+  state.unlockedPieces = unlocked;
+  if (!unlocked.includes(pieceId)) return false;
+  state.piece = pieceId;
+  return true;
+}
+
+export function cyclePiece(state: GameState, direction: 1 | -1): PieceId {
+  const unlocked = normalizeUnlockedPieces(state.unlockedPieces);
+  state.unlockedPieces = unlocked;
+  const currentIdx = unlocked.indexOf(state.piece);
+  const safeIdx = currentIdx >= 0 ? currentIdx : 0;
+  const step = direction === -1 ? -1 : 1;
+  const nextIdx = ((safeIdx + step) % unlocked.length + unlocked.length) % unlocked.length;
+  const nextPiece = unlocked[nextIdx] ?? 'morning_prelude';
+  state.piece = nextPiece;
+  return nextPiece;
+}
+
+export function setAutoSuite(state: GameState, on: boolean): void {
+  state.autoSuite = Boolean(on);
+}
+
+export function setMetronomeClickMuted(state: GameState, muted: boolean): void {
+  state.metronomeClickMuted = Boolean(muted);
+}
+
 export function grantRewardedBoost(
   state: GameState,
   durationSec = REWARDED_BOOST_CHUNK_SEC
@@ -551,6 +618,13 @@ export function computeMetrics(state: GameState): Metrics {
   const completedEtudes = normalizeCompletedEtudes(state.completedEtudes);
   const activeMotif = normalizeActiveMotif(state.activeMotif, completedEtudes);
   const motif = activeMotif ? MOTIFS[activeMotif] : null;
+  const unlockedPieces = normalizeUnlockedPieces(state.unlockedPieces);
+  const pieceId: PieceId =
+    typeof state.piece === 'string' && unlockedPieces.includes(state.piece) && PIECES[state.piece]
+      ? state.piece
+      : 'morning_prelude';
+  const extraUnlockedPieces = Math.max(0, unlockedPieces.length - STARTER_PIECES.length);
+  const repertoireMult = 1 + extraUnlockedPieces * REPERTOIRE_BONUS_PER_EXTRA_PIECE;
 
   const motifHarmonyMult = motif ? motif.harmonyMult : 1;
   const motifHarmonyCapBonus = motif ? motif.harmonyCapBonus : 0;
@@ -762,9 +836,9 @@ export function computeMetrics(state: GameState): Metrics {
         : `Tempo Fatigue: above ${optimalBpm} BPM optimal threshold — lower Tempo or upgrade Precision.`;
   }
 
-  // 5. Era, Acclaim, and Boost multipliers (Boost capped at 2x, never stacks)
+  // 5. Era, Acclaim, Repertoire, and Boost multipliers (Boost capped at 2x, never stacks)
   const acclaimMult = 1 + acclaim * 0.25;
-  const eraMult = era.baseMult * acclaimMult;
+  const eraMult = era.baseMult * acclaimMult * repertoireMult;
   const boostMult = state.patronUnlocked || adBoostRemainingSec > 0 ? 2.0 : 1.0;
 
   const resPerSec = baseRate * harmonyMult * tempoMult * clarity * eraMult * boostMult;
@@ -783,6 +857,7 @@ export function computeMetrics(state: GameState): Metrics {
     etudePassiveMasteryMult *
     motifMasteryMult *
     articulation.masteryMult *
+    repertoireMult *
     harpBonus *
     voiceMasteryBonus *
     dynamicsMult *
@@ -826,6 +901,8 @@ export function computeMetrics(state: GameState): Metrics {
     formId,
     articulationId,
     hallId: hall.id,
+    pieceId,
+    repertoireMult,
     activeChairs,
     completedEtudes,
     claimableEtudes,
@@ -974,6 +1051,12 @@ export function premiere(state: GameState): PremiereResult | null {
   const completedEtudes = normalizeCompletedEtudes(state.completedEtudes);
   state.completedEtudes = completedEtudes;
   state.activeMotif = normalizeActiveMotif(state.activeMotif, completedEtudes);
+  const unlockedPieces = normalizeUnlockedPieces(state.unlockedPieces);
+  state.unlockedPieces = unlockedPieces;
+  state.piece = unlockedPieces.includes(state.piece) ? state.piece : 'morning_prelude';
+  state.autoSuite = typeof state.autoSuite === 'boolean' ? state.autoSuite : true;
+  state.metronomeClickMuted =
+    typeof state.metronomeClickMuted === 'boolean' ? state.metronomeClickMuted : false;
 
   return {
     acclaimGained,
@@ -1007,6 +1090,14 @@ export function serializeState(state: GameState, nowMs = Date.now()): string {
   const activeChairs = normalizeActiveChairs(state.activeChairs, unlockedChairs);
   const completedEtudes = normalizeCompletedEtudes(state.completedEtudes);
   const activeMotif = normalizeActiveMotif(state.activeMotif, completedEtudes);
+  const unlockedPieces = normalizeUnlockedPieces(state.unlockedPieces);
+  const piece: PieceId =
+    typeof state.piece === 'string' && unlockedPieces.includes(state.piece)
+      ? state.piece
+      : 'morning_prelude';
+  const autoSuite = typeof state.autoSuite === 'boolean' ? state.autoSuite : true;
+  const metronomeClickMuted =
+    typeof state.metronomeClickMuted === 'boolean' ? state.metronomeClickMuted : false;
   const snapshot: GameState = {
     ...deserializeState(null, safeNow),
     ...state,
@@ -1022,6 +1113,10 @@ export function serializeState(state: GameState, nowMs = Date.now()): string {
     activeChairs,
     completedEtudes,
     activeMotif,
+    piece,
+    unlockedPieces,
+    autoSuite,
+    metronomeClickMuted,
     voices: normalizeVoices(state.voices),
     upgrades: normalizeUpgrades(state.upgrades),
   };
@@ -1075,6 +1170,16 @@ export function deserializeState(raw: string | null, nowMs = Date.now()): GameSt
   const activeChairs = normalizeActiveChairs(obj.activeChairs, unlockedChairs);
   const completedEtudes = normalizeCompletedEtudes(obj.completedEtudes);
   const activeMotif = normalizeActiveMotif(obj.activeMotif, completedEtudes);
+  const unlockedPieces = normalizeUnlockedPieces(obj.unlockedPieces);
+  const piece: PieceId =
+    typeof obj.piece === 'string' && unlockedPieces.includes(obj.piece as PieceId)
+      ? (obj.piece as PieceId)
+      : defaults.piece;
+  const autoSuite = typeof obj.autoSuite === 'boolean' ? obj.autoSuite : defaults.autoSuite;
+  const metronomeClickMuted =
+    typeof obj.metronomeClickMuted === 'boolean'
+      ? obj.metronomeClickMuted
+      : defaults.metronomeClickMuted;
 
   const bpm =
     typeof obj.bpm === 'number' && Number.isFinite(obj.bpm)
@@ -1133,6 +1238,10 @@ export function deserializeState(raw: string | null, nowMs = Date.now()): GameSt
     activeChairs,
     completedEtudes,
     activeMotif,
+    piece,
+    unlockedPieces,
+    autoSuite,
+    metronomeClickMuted,
     voices: normalizeVoices(obj.voices),
     upgrades: normalizeUpgrades(obj.upgrades),
   };
