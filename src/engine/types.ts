@@ -2,6 +2,8 @@ export type VoiceId = 'metronome' | 'cello' | 'violin' | 'flute' | 'horn' | 'har
 
 export type ModeId = 'c_major' | 'd_dorian' | 'a_minor' | 'f_lydian';
 
+export type HallId = 'cedar_salon' | 'vienna_hall' | 'stone_vault';
+
 export type UpgradeId =
   | 'precision'
   | 'acoustics'
@@ -40,6 +42,25 @@ export interface ModeDef {
   harmonyMult: number;
   harmonyCap: number;
   tempoThresholdOffset: number;
+}
+
+export interface HallDef {
+  id: HallId;
+  name: string;
+  shortName: string;
+  tag: string;
+  summary: string;
+  unlockCost: number;
+  harmonyMult: number;
+  harmonyCapBonus: number;
+  tempoThresholdOffset: number;
+  brassWeightMult: number;
+  masteryMult: number;
+  reverbWet: number;
+  reverbFeedback: number;
+  reverbDampingHz: number;
+  tapDelaysSec: readonly [number, number, number, number];
+  stereoWidth: number;
 }
 
 export interface UpgradeDef {
@@ -83,6 +104,8 @@ export interface GameState {
   premieres: number;
   bpm: number;
   mode: ModeId;
+  hall: HallId;
+  unlockedHalls: HallId[];
   voices: Record<VoiceId, number>;
   upgrades: Record<UpgradeId, number>;
 }
@@ -91,6 +114,7 @@ export interface Metrics {
   bpm: number;
   optimalBpm: number;
   modeId: ModeId;
+  hallId: HallId;
   era: EraDef;
   isEncore: boolean;
   baseRate: number;

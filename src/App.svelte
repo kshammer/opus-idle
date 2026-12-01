@@ -17,14 +17,17 @@
     formatNumber,
     grantRewardedBoost,
     premiere,
+    setHall,
     setMode,
     setTempo,
     simulateOffline,
     tick,
+    unlockHall,
     unlockPatronPass,
   } from './engine/sim';
   import type {
     GameState,
+    HallId,
     ModeId,
     OfflineSummary,
     PremiereResult,
@@ -162,6 +165,7 @@
         }
       }
       gameState = initial;
+      synth.setHall(initial.hall);
       loaded = true;
       if (document.visibilityState === 'hidden') {
         lastHiddenAtMs = Date.now();
@@ -230,11 +234,27 @@
     persistNow();
   }
 
+  function handleUnlockHall(hallId: HallId): void {
+    if (unlockHall(gameState, hallId)) {
+      synth.setHall(gameState.hall);
+      void successHaptic(gameState.hapticsEnabled);
+      persistNow();
+    }
+  }
+
+  function handleSelectHall(hallId: HallId): void {
+    if (setHall(gameState, hallId)) {
+      synth.setHall(gameState.hall);
+      void tapHaptic(gameState.hapticsEnabled);
+      persistNow();
+    }
+  }
+
   function handlePremiere(): void {
     const result = premiere(gameState);
     if (!result) return;
     premiereResult = result;
-    synth.playPremiereChord(gameState.mode);
+    synth.playPremiereChord(gameState.mode, gameState.hall);
     void successHaptic(gameState.hapticsEnabled);
     persistNow();
   }
@@ -320,6 +340,7 @@
     const fresh = createInitialState();
     fresh.soundEnabled = false;
     gameState = fresh;
+    synth.setHall(fresh.hall);
     timeScale = 1;
     currentStep = 0;
     currentMeasure = 0;
@@ -391,6 +412,8 @@
         {gameState}
         {metrics}
         onBuyUpgrade={handleBuyUpgrade}
+        onUnlockHall={handleUnlockHall}
+        onSelectHall={handleSelectHall}
       />
     {:else if activeTab === 'premiere'}
       <PremiereTab

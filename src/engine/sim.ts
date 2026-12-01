@@ -3,6 +3,8 @@ import {
   BASE_OFFLINE_CAP_SEC,
   DEFAULT_BPM,
   ERAS,
+  HALLS,
+  HALL_ORDER,
   MAX_AD_BOOST_SEC,
   MAX_BPM,
   MIN_BPM,
@@ -18,6 +20,7 @@ import {
 import type {
   EraDef,
   GameState,
+  HallId,
   Metrics,
   ModeId,
   OfflineSummary,
@@ -112,6 +115,18 @@ function normalizeUpgrades(raw: unknown): Record<UpgradeId, number> {
   return upgrades;
 }
 
+export function normalizeUnlockedHalls(raw: unknown): HallId[] {
+  const unlocked = new Set<HallId>(['cedar_salon']);
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string' && HALL_ORDER.includes(item as HallId)) {
+        unlocked.add(item as HallId);
+      }
+    }
+  }
+  return HALL_ORDER.filter((id) => unlocked.has(id));
+}
+
 export function getEraDef(eraIndex: number): { era: EraDef; isEncore: boolean } {
   const safeIndex = Number.isFinite(eraIndex) ? Math.max(0, Math.floor(eraIndex)) : 0;
   if (safeIndex < ERAS.length) {
@@ -164,6 +179,8 @@ export function createInitialState(nowMs = Date.now()): GameState {
     premieres: 0,
     bpm: DEFAULT_BPM,
     mode: 'c_major',
+    hall: 'cedar_salon',
+    unlockedHalls: ['cedar_salon'],
     voices: createInitialVoices(),
     upgrades: createInitialUpgrades(),
   };
@@ -222,6 +239,32 @@ export function setMode(state: GameState, modeId: ModeId): void {
   state.mode = modeId;
 }
 
+export function unlockHall(state: GameState, hallId: HallId): boolean {
+  const def = HALLS[hallId];
+  if (!def) return false;
+  const unlocked = normalizeUnlockedHalls(state.unlockedHalls);
+  state.unlockedHalls = unlocked;
+  if (unlocked.includes(hallId)) return false;
+
+  if (!Number.isFinite(state.resonance) || state.resonance < def.unlockCost) {
+    return false;
+  }
+
+  state.resonance -= def.unlockCost;
+  state.unlockedHalls = normalizeUnlockedHalls([...unlocked, hallId]);
+  state.hall = hallId;
+  return true;
+}
+
+export function setHall(state: GameState, hallId: HallId): boolean {
+  if (!HALLS[hallId]) return false;
+  const unlocked = normalizeUnlockedHalls(state.unlockedHalls);
+  state.unlockedHalls = unlocked;
+  if (!unlocked.includes(hallId)) return false;
+  state.hall = hallId;
+  return true;
+}
+
 export function grantRewardedBoost(
   state: GameState,
   durationSec = REWARDED_BOOST_CHUNK_SEC
@@ -256,6 +299,12 @@ export function computeMetrics(state: GameState): Metrics {
   const voices = normalizeVoices(state.voices);
   const upgrades = normalizeUpgrades(state.upgrades);
   const mode = MODES[state.mode] ?? MODES.c_major;
+  const unlockedHalls = normalizeUnlockedHalls(state.unlockedHalls);
+  const hallId: HallId =
+    typeof state.hall === 'string' && unlockedHalls.includes(state.hall) && HALLS[state.hall]
+      ? state.hall
+      : 'cedar_salon';
+  const hall = HALLS[hallId];
   const { era, isEncore } = getEraDef(state.eraIndex);
   const bpm = clamp(
     Number.isFinite(state.bpm) ? Math.round(state.bpm) : DEFAULT_BPM,
@@ -285,6 +334,7 @@ export function computeMetrics(state: GameState): Metrics {
     groundingWeight += lvl * def.groundingWeight;
     brassWeight += lvl * def.brassWeight;
   }
+  brassWeight *= hall.brassWeightMult;
 
   // 2. Harmony multiplier
   const counterpointMult = 1 + upgrades.counterpoint * 0.15 + era.harmonyBonus;
@@ -315,8 +365,11 @@ export function computeMetrics(state: GameState): Metrics {
     : 0;
 
   const rawHarmony =
-    (1.0 + diversityBonus + stringsSynergy + balanceBonus + polyrhythmBonus) * mode.harmonyMult;
-  const harmonyMult = clamp(rawHarmony, 1.0, mode.harmonyCap);
+    (1.0 + diversityBonus + stringsSynergy + balanceBonus + polyrhythmBonus) *
+    mode.harmonyMult *
+    hall.harmonyMult;
+  const harmonyCap = mode.harmonyCap + hall.harmonyCapBonus;
+  const harmonyMult = clamp(rawHarmony, 1.0, harmonyCap);
 
   // 3. Tempo threshold & multiplier
   const metronomeBonus = Math.min(8, Math.floor((voices.metronome - 1) / 2));
@@ -325,7 +378,8 @@ export function computeMetrics(state: GameState): Metrics {
       metronomeBonus +
       upgrades.precision * 8 +
       era.tempoThresholdBonus +
-      mode.tempoThresholdOffset,
+      mode.tempoThresholdOffset +
+      hall.tempoThresholdOffset,
     MIN_BPM,
     MAX_BPM
   );
@@ -349,9 +403,20 @@ export function computeMetrics(state: GameState): Metrics {
 
   let clarityHint: string | null = null;
   if (brassMud > 0 && brassMud >= tempoFatigue) {
-    clarityHint = 'Brass Mud: add Chamber Cello or Cedar Hall Acoustics to ground French Horns.';
+    if (hall.id === 'stone_vault') {
+      clarityHint =
+        'Brass Mud: Stone Vault amplifies Brass (+30%) — add Chamber Cello, Hall Acoustics, or switch venue.';
+    } else if (hall.id === 'vienna_hall') {
+      clarityHint =
+        'Brass Mud: add Chamber Cello or Hall Acoustics to ground French Horns in Vienna Shoebox Hall.';
+    } else {
+      clarityHint = 'Brass Mud: add Chamber Cello or Cedar Hall Acoustics to ground French Horns.';
+    }
   } else if (tempoFatigue > 0) {
-    clarityHint = `Tempo Fatigue: above ${optimalBpm} BPM optimal threshold — lower Tempo or upgrade Precision.`;
+    clarityHint =
+      hall.tempoThresholdOffset < 0
+        ? `Tempo Fatigue: above ${optimalBpm} BPM (${hall.shortName} ${hall.tempoThresholdOffset} BPM) — lower Tempo or upgrade Precision.`
+        : `Tempo Fatigue: above ${optimalBpm} BPM optimal threshold — lower Tempo or upgrade Precision.`;
   }
 
   // 5. Era, Acclaim, and Boost multipliers (Boost capped at 2x, never stacks)
@@ -369,6 +434,7 @@ export function computeMetrics(state: GameState): Metrics {
   const masteryPerSec =
     BASE_MASTERY_PER_SEC *
     mode.masteryMult *
+    hall.masteryMult *
     harpBonus *
     voiceMasteryBonus *
     dynamicsMult *
@@ -387,6 +453,7 @@ export function computeMetrics(state: GameState): Metrics {
     bpm,
     optimalBpm,
     modeId: mode.id,
+    hallId: hall.id,
     era,
     isEncore,
     baseRate,
@@ -513,6 +580,9 @@ export function premiere(state: GameState): PremiereResult | null {
   state.premieres = Math.max(0, Math.floor(finiteNonNegative(state.premieres, 0))) + 1;
   state.voices = createInitialVoices();
   state.upgrades = createInitialUpgrades();
+  const unlockedHalls = normalizeUnlockedHalls(state.unlockedHalls);
+  state.unlockedHalls = unlockedHalls;
+  state.hall = unlockedHalls.includes(state.hall) ? state.hall : 'cedar_salon';
 
   return {
     acclaimGained,
@@ -527,11 +597,18 @@ export function premiere(state: GameState): PremiereResult | null {
 
 export function serializeState(state: GameState, nowMs = Date.now()): string {
   const safeNow = Number.isFinite(nowMs) && nowMs > 0 ? nowMs : Date.now();
+  const unlockedHalls = normalizeUnlockedHalls(state.unlockedHalls);
+  const hall: HallId =
+    typeof state.hall === 'string' && unlockedHalls.includes(state.hall)
+      ? state.hall
+      : 'cedar_salon';
   const snapshot: GameState = {
     ...deserializeState(null, safeNow),
     ...state,
     schemaVersion: 1,
     lastSavedAt: safeNow,
+    hall,
+    unlockedHalls,
     voices: normalizeVoices(state.voices),
     upgrades: normalizeUpgrades(state.upgrades),
   };
@@ -561,6 +638,12 @@ export function deserializeState(raw: string | null, nowMs = Date.now()): GameSt
     typeof obj.mode === 'string' && MODE_ORDER.includes(obj.mode as ModeId)
       ? (obj.mode as ModeId)
       : defaults.mode;
+
+  const unlockedHalls = normalizeUnlockedHalls(obj.unlockedHalls);
+  const hall: HallId =
+    typeof obj.hall === 'string' && unlockedHalls.includes(obj.hall as HallId)
+      ? (obj.hall as HallId)
+      : defaults.hall;
 
   const bpm =
     typeof obj.bpm === 'number' && Number.isFinite(obj.bpm)
@@ -609,6 +692,8 @@ export function deserializeState(raw: string | null, nowMs = Date.now()): GameSt
     premieres,
     bpm,
     mode,
+    hall,
+    unlockedHalls,
     voices: normalizeVoices(obj.voices),
     upgrades: normalizeUpgrades(obj.upgrades),
   };

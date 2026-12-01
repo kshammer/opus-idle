@@ -1,4 +1,14 @@
-import type { EraDef, ModeDef, ModeId, UpgradeDef, UpgradeId, VoiceDef, VoiceId } from './types';
+import type {
+  EraDef,
+  HallDef,
+  HallId,
+  ModeDef,
+  ModeId,
+  UpgradeDef,
+  UpgradeId,
+  VoiceDef,
+  VoiceId,
+} from './types';
 
 export const MIN_BPM = 60;
 export const MAX_BPM = 140;
@@ -231,6 +241,65 @@ export const MODES: Record<ModeId, ModeDef> = {
     harmonyMult: 1.2,
     harmonyCap: 4.2,
     tempoThresholdOffset: -8,
+  },
+};
+
+export const HALL_ORDER: readonly HallId[] = ['cedar_salon', 'vienna_hall', 'stone_vault'];
+
+export const HALLS: Record<HallId, HallDef> = {
+  cedar_salon: {
+    id: 'cedar_salon',
+    name: 'Cedar Salon',
+    shortName: 'Salon',
+    tag: 'Intimate',
+    summary: 'Crisp baseline · full Tempo ceiling',
+    unlockCost: 0,
+    harmonyMult: 1.0,
+    harmonyCapBonus: 0,
+    tempoThresholdOffset: 0,
+    brassWeightMult: 1.0,
+    masteryMult: 1.0,
+    reverbWet: 0.14,
+    reverbFeedback: 0.18,
+    reverbDampingHz: 2600,
+    tapDelaysSec: [0.019, 0.029, 0.043, 0.061],
+    stereoWidth: 0.75,
+  },
+  vienna_hall: {
+    id: 'vienna_hall',
+    name: 'Vienna Shoebox Hall',
+    shortName: 'Vienna',
+    tag: 'Golden Bloom',
+    summary: '+12% Harmony · −15% Brass · +5% Mastery · −4 BPM',
+    unlockCost: 1_200,
+    harmonyMult: 1.12,
+    harmonyCapBonus: 0.4,
+    tempoThresholdOffset: -4,
+    brassWeightMult: 0.85,
+    masteryMult: 1.05,
+    reverbWet: 0.3,
+    reverbFeedback: 0.38,
+    reverbDampingHz: 2150,
+    tapDelaysSec: [0.031, 0.047, 0.071, 0.097],
+    stereoWidth: 0.95,
+  },
+  stone_vault: {
+    id: 'stone_vault',
+    name: 'Stone Vault',
+    shortName: 'Vault',
+    tag: 'Cathedral Tail',
+    summary: '+25% Mastery · +18% Harmony · +30% Brass · −12 BPM',
+    unlockCost: 12_000,
+    harmonyMult: 1.18,
+    harmonyCapBonus: 0.6,
+    tempoThresholdOffset: -12,
+    brassWeightMult: 1.3,
+    masteryMult: 1.25,
+    reverbWet: 0.45,
+    reverbFeedback: 0.54,
+    reverbDampingHz: 1500,
+    tapDelaysSec: [0.049, 0.079, 0.113, 0.151],
+    stereoWidth: 1.0,
   },
 };
 

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   BASE_OFFLINE_CAP_SEC,
   ERAS,
+  HALLS,
+  HALL_ORDER,
   MAX_AD_BOOST_SEC,
   MAX_BPM,
   MIN_BPM,
@@ -23,12 +25,15 @@ import {
   getUpgradeCost,
   getVoiceCost,
   grantRewardedBoost,
+  normalizeUnlockedHalls,
   premiere,
   serializeState,
+  setHall,
   setMode,
   setTempo,
   simulateOffline,
   tick,
+  unlockHall,
   unlockPatronPass,
 } from './sim';
 
@@ -41,10 +46,13 @@ describe('Opus Simulation Engine', () => {
     expect(state.voices.cello).toBe(0);
     expect(state.bpm).toBe(84);
     expect(state.mode).toBe('c_major');
+    expect(state.hall).toBe('cedar_salon');
+    expect(state.unlockedHalls).toEqual(['cedar_salon']);
     expect(state.patronUnlocked).toBe(false);
     expect(state.adBoostRemainingSec).toBe(0);
 
     const metrics = computeMetrics(state);
+    expect(metrics.hallId).toBe('cedar_salon');
     expect(metrics.baseRate).toBeCloseTo(1.0, 6);
     expect(metrics.clarity).toBe(1);
     expect(metrics.clarityHint).toBeNull();
@@ -400,5 +408,158 @@ describe('Opus Simulation Engine', () => {
     expect(formatDuration(120)).toBe('2m');
     expect(formatDuration(3600)).toBe('1h');
     expect(formatDuration(3665)).toBe('1h 1m');
+  });
+
+  it('unlocks and switches acoustic venues with cost, ownership, and fallback guards', () => {
+    expect(HALL_ORDER).toEqual(['cedar_salon', 'vienna_hall', 'stone_vault']);
+    const state = createInitialState();
+
+    // Cannot select locked venue or re-unlock Cedar Salon
+    expect(setHall(state, 'vienna_hall')).toBe(false);
+    expect(state.hall).toBe('cedar_salon');
+    expect(unlockHall(state, 'cedar_salon')).toBe(false);
+
+    // Cannot unlock without sufficient Resonance
+    state.resonance = HALLS.vienna_hall.unlockCost - 1;
+    expect(unlockHall(state, 'vienna_hall')).toBe(false);
+    expect(state.unlockedHalls).toEqual(['cedar_salon']);
+
+    // Unlocking deducts cost, adds to unlockedHalls, and auto-selects
+    state.resonance = HALLS.vienna_hall.unlockCost + 250;
+    expect(unlockHall(state, 'vienna_hall')).toBe(true);
+    expect(state.resonance).toBe(250);
+    expect(state.unlockedHalls).toEqual(['cedar_salon', 'vienna_hall']);
+    expect(state.hall).toBe('vienna_hall');
+
+    // Re-unlocking does not charge again
+    state.resonance = 5000;
+    expect(unlockHall(state, 'vienna_hall')).toBe(false);
+    expect(state.resonance).toBe(5000);
+
+    // Switching between unlocked venues works; invalid IDs rejected
+    expect(setHall(state, 'cedar_salon')).toBe(true);
+    expect(state.hall).toBe('cedar_salon');
+    expect(setHall(state, 'vienna_hall')).toBe(true);
+    expect(state.hall).toBe('vienna_hall');
+    // @ts-expect-error verifying runtime resilience against invalid hall id
+    expect(setHall(state, 'royal_albert')).toBe(false);
+    // @ts-expect-error verifying runtime resilience against invalid hall id
+    expect(unlockHall(state, 'royal_albert')).toBe(false);
+
+    // Locked hall forced on state falls back to cedar_salon in computeMetrics
+    state.hall = 'stone_vault';
+    expect(computeMetrics(state).hallId).toBe('cedar_salon');
+  });
+
+  it('models Vienna Shoebox Hall and Stone Vault acoustic trade-offs and Premiere persistence', () => {
+    const base = createInitialState();
+    base.mode = 'd_dorian'; // neutral 1.0 clarityMult
+    base.voices.cello = 1;
+    base.voices.violin = 1;
+    base.voices.flute = 1;
+    base.voices.horn = 2; // raw brassWeight = 6.0, grounding = 0.3 + 2.2 + 1.1 + 0.9 = 4.5
+    base.resonance = 50_000;
+
+    const salonMetrics = computeMetrics(base);
+    expect(salonMetrics.hallId).toBe('cedar_salon');
+    expect(salonMetrics.optimalBpm).toBe(92);
+    expect(salonMetrics.brassWeight).toBeCloseTo(6.0, 6);
+    expect(salonMetrics.brassMud).toBeGreaterThan(0);
+
+    // Vienna Shoebox Hall: +12% Harmony (+0.4 cap), -15% Brass, +5% Mastery, -4 BPM
+    const vienna = structuredClone(base);
+    expect(unlockHall(vienna, 'vienna_hall')).toBe(true);
+    const viennaMetrics = computeMetrics(vienna);
+    expect(viennaMetrics.hallId).toBe('vienna_hall');
+    expect(viennaMetrics.optimalBpm).toBe(88);
+    expect(viennaMetrics.brassWeight).toBeCloseTo(6.0 * 0.85, 6);
+    expect(viennaMetrics.brassMud).toBeLessThan(salonMetrics.brassMud);
+    expect(viennaMetrics.harmonyMult).toBeGreaterThan(salonMetrics.harmonyMult);
+    expect(viennaMetrics.masteryPerSec).toBeGreaterThan(salonMetrics.masteryPerSec);
+
+    // Verify Harmony cap expansion (+0.4 in Vienna, +0.6 in Stone Vault)
+    const cappedTest = createInitialState();
+    cappedTest.resonance = 100_000;
+    cappedTest.mode = 'c_major';
+    cappedTest.voices.cello = 5;
+    cappedTest.voices.violin = 5;
+    cappedTest.voices.flute = 5;
+    cappedTest.voices.harp = 5;
+    cappedTest.upgrades.counterpoint = 8;
+    expect(computeMetrics(cappedTest).harmonyMult).toBeCloseTo(3.5, 6);
+    unlockHall(cappedTest, 'vienna_hall');
+    expect(computeMetrics(cappedTest).harmonyMult).toBeCloseTo(3.9, 6);
+    unlockHall(cappedTest, 'stone_vault');
+    expect(computeMetrics(cappedTest).harmonyMult).toBeCloseTo(4.1, 6);
+
+    // Stone Vault: +25% Mastery, +18% Harmony, +30% Brass, -12 BPM
+    const vault = structuredClone(base);
+    expect(unlockHall(vault, 'stone_vault')).toBe(true);
+    const vaultMetrics = computeMetrics(vault);
+    expect(vaultMetrics.hallId).toBe('stone_vault');
+    expect(vaultMetrics.optimalBpm).toBe(80);
+    expect(vaultMetrics.brassWeight).toBeCloseTo(6.0 * 1.3, 6);
+    expect(vaultMetrics.brassMud).toBeGreaterThan(salonMetrics.brassMud);
+    expect(vaultMetrics.clarityHint).toContain('Stone Vault');
+
+    // Venue-aware Tempo Fatigue hint
+    vault.voices.horn = 0;
+    setTempo(vault, 90); // over 80 BPM Stone Vault limit
+    const vaultTempoFatigue = computeMetrics(vault);
+    expect(vaultTempoFatigue.tempoFatigue).toBeGreaterThan(0);
+    expect(vaultTempoFatigue.clarityHint).toContain('Vault -12 BPM');
+
+    // Mastery scaling (+5% Vienna, +25% Stone Vault) at 100% clarity
+    const cleanBase = createInitialState();
+    cleanBase.resonance = 50_000;
+    const baseMasteryRate = computeMetrics(cleanBase).masteryPerSec;
+    unlockHall(cleanBase, 'vienna_hall');
+    expect(computeMetrics(cleanBase).masteryPerSec).toBeCloseTo(baseMasteryRate * 1.05, 10);
+    unlockHall(cleanBase, 'stone_vault');
+    expect(computeMetrics(cleanBase).masteryPerSec).toBeCloseTo(baseMasteryRate * 1.25, 10);
+
+    // Premiere preserves unlocked halls and active venue selection
+    cleanBase.mastery = 100;
+    const premiereRes = premiere(cleanBase);
+    expect(premiereRes).not.toBeNull();
+    expect(cleanBase.hall).toBe('stone_vault');
+    expect(cleanBase.unlockedHalls).toEqual(['cedar_salon', 'vienna_hall', 'stone_vault']);
+  });
+
+  it('migrates legacy v1 saves without hall fields and sanitizes dirty hall data', () => {
+    const legacyV1 = JSON.stringify({
+      schemaVersion: 1,
+      lastSavedAt: 12345,
+      theme: 'concert',
+      resonance: 500,
+      eraIndex: 1,
+      mode: 'd_dorian',
+      bpm: 90,
+      voices: { metronome: 2, cello: 1 },
+      upgrades: { precision: 1 },
+    });
+    const migrated = deserializeState(legacyV1, 20000);
+    expect(migrated.hall).toBe('cedar_salon');
+    expect(migrated.unlockedHalls).toEqual(['cedar_salon']);
+    expect(migrated.eraIndex).toBe(1);
+    expect(migrated.theme).toBe('concert');
+
+    const dirtyHalls = JSON.stringify({
+      hall: 'stone_vault',
+      unlockedHalls: ['bogus', 42, 'vienna_hall', 'vienna_hall'],
+    });
+    const sanitizedLockedActive = deserializeState(dirtyHalls, 20000);
+    expect(sanitizedLockedActive.unlockedHalls).toEqual(['cedar_salon', 'vienna_hall']);
+    expect(sanitizedLockedActive.hall).toBe('cedar_salon');
+
+    const validOutOfOrder = JSON.stringify({
+      hall: 'stone_vault',
+      unlockedHalls: ['stone_vault', 'cedar_salon', 'stone_vault'],
+    });
+    const normalized = deserializeState(validOutOfOrder, 20000);
+    expect(normalized.unlockedHalls).toEqual(['cedar_salon', 'stone_vault']);
+    expect(normalized.hall).toBe('stone_vault');
+
+    expect(normalizeUnlockedHalls('not-an-array')).toEqual(['cedar_salon']);
   });
 });

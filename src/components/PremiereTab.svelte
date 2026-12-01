@@ -106,7 +106,7 @@
       {/if}
     </button>
     <p class="muted-text reset-note">
-      Premiere resets Voices, Upgrades, Resonance, and Mastery while advancing to the next Era and keeping Acclaim, Patron Pass, and Boost time.
+      Premiere resets Voices, Upgrades, Resonance, and Mastery while advancing to the next Era and keeping Acclaim, unlocked Acoustic Venues, Patron Pass, and Boost time.
     </p>
   </section>
 </div>

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { MODES, VOICES, VOICE_ORDER } from '../engine/data';
+  import { HALLS, MODES, VOICES, VOICE_ORDER } from '../engine/data';
   import type { GameState, Metrics } from '../engine/types';
 
   interface Props {
@@ -14,6 +14,7 @@
   const STEPS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
 
   let modeDef = $derived(MODES[gameState.mode] ?? MODES.c_major);
+  let hallDef = $derived(HALLS[gameState.hall] ?? HALLS.cedar_salon);
   let barNumber = $derived((currentMeasure % 4) + 1);
 </script>
 
@@ -22,7 +23,7 @@
     <div class="beat-title-group">
       <span class="serif beat-era">{metrics.era.name}</span>
       <span class="muted-text beat-meta tabular">
-        {modeDef.name} ({modeDef.tag}) · {gameState.bpm} BPM
+        {modeDef.name} · {hallDef.shortName} · {gameState.bpm} BPM
       </span>
     </div>
     <span class="badge tabular" aria-label="Current measure and step">

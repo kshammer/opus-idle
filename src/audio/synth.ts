@@ -1,12 +1,13 @@
-import { ERAS, MODES, VOICES } from '../engine/data';
+import { ERAS, HALLS, MODES, VOICES } from '../engine/data';
 import { getEraDef } from '../engine/sim';
-import type { GameState, ModeDef, ModeId, VoiceId } from '../engine/types';
+import type { GameState, HallId, ModeDef, ModeId, VoiceId } from '../engine/types';
 
 export interface OrchestraSynth {
   setEnabled(on: boolean): Promise<void>;
   isEnabled(): boolean;
+  setHall(hallId: HallId): void;
   triggerStep(step: number, measure: number, state: GameState): void;
-  playPremiereChord(mode: ModeId): void;
+  playPremiereChord(mode: ModeId, hallId?: HallId): void;
   suspend(): Promise<void>;
   resume(): Promise<void>;
 }
@@ -18,7 +19,26 @@ interface ToneOptions {
   attackSec: number;
   decaySec: number;
   cutoffHz: number;
+  pan?: number;
   startOffsetSec?: number;
+}
+
+const VOICE_PAN: Record<VoiceId, number> = {
+  violin: -0.52,
+  flute: -0.22,
+  harp: -0.35,
+  metronome: 0.0,
+  horn: 0.32,
+  cello: 0.5,
+};
+
+const PREMIERE_PANS = [-0.4, -0.2, 0, 0.2, 0.4] as const;
+const TAP_GAINS = [0.32, 0.27, 0.23, 0.19] as const;
+const TAP_PANS = [-0.65, 0.65, -0.38, 0.38] as const;
+
+function clampPan(pan: number): number {
+  if (!Number.isFinite(pan)) return 0;
+  return Math.max(-1, Math.min(1, pan));
 }
 
 function getAudioContextConstructor(): typeof AudioContext | null {
@@ -47,10 +67,29 @@ const HARP_PATTERN = [2, 4, 7, 4] as const;
 
 export function createOrchestraSynth(): OrchestraSynth {
   let enabled = false;
+  let currentHallId: HallId = 'cedar_salon';
   let ctx: AudioContext | null = null;
+  let dryBus: GainNode | null = null;
   let masterGain: GainNode | null = null;
   let masterFilter: BiquadFilterNode | null = null;
   let compressor: DynamicsCompressorNode | null = null;
+  let reverbSend: GainNode | null = null;
+  let reverbDamping: BiquadFilterNode | null = null;
+  let tapDelays: DelayNode[] = [];
+  let tapFeedbackGains: GainNode[] = [];
+
+  function applyHall(hallId: HallId): void {
+    const hall = HALLS[hallId] ?? HALLS.cedar_salon;
+    if (!ctx || !reverbSend || !reverbDamping) return;
+    const now = ctx.currentTime;
+    reverbSend.gain.setTargetAtTime(hall.reverbWet, now, 0.08);
+    reverbDamping.frequency.setTargetAtTime(hall.reverbDampingHz, now, 0.08);
+    const fbPerTap = Math.min(0.62, Math.max(0, hall.reverbFeedback)) / 4;
+    for (let i = 0; i < tapDelays.length; i++) {
+      tapDelays[i].delayTime.setTargetAtTime(hall.tapDelaysSec[i], now, 0.1);
+      tapFeedbackGains[i].gain.setTargetAtTime(fbPerTap, now, 0.08);
+    }
+  }
 
   function ensureContext(): AudioContext | null {
     if (ctx) return ctx;
@@ -59,6 +98,9 @@ export function createOrchestraSynth(): OrchestraSynth {
 
     try {
       const created = new AudioCtx();
+      const dry = created.createGain();
+      dry.gain.value = 1.0;
+
       const gain = created.createGain();
       gain.gain.value = 0.34;
 
@@ -74,14 +116,68 @@ export function createOrchestraSynth(): OrchestraSynth {
       filter.frequency.value = 3400;
       filter.Q.value = 0.6;
 
+      dry.connect(gain);
       gain.connect(comp);
       comp.connect(filter);
       filter.connect(created.destination);
 
+      const delays: DelayNode[] = [];
+      const feedbacks: GainNode[] = [];
+      let sendNode: GainNode | null = null;
+      let dampingNode: BiquadFilterNode | null = null;
+
+      if (typeof created.createDelay === 'function') {
+        const hall = HALLS[currentHallId] ?? HALLS.cedar_salon;
+        sendNode = created.createGain();
+        sendNode.gain.value = hall.reverbWet;
+
+        dampingNode = created.createBiquadFilter();
+        dampingNode.type = 'lowpass';
+        dampingNode.frequency.value = hall.reverbDampingHz;
+        dampingNode.Q.value = 0.5;
+
+        sendNode.connect(dampingNode);
+
+        const fbPerTap = Math.min(0.62, Math.max(0, hall.reverbFeedback)) / 4;
+        const canPan = typeof created.createStereoPanner === 'function';
+
+        for (let i = 0; i < 4; i++) {
+          const delay = created.createDelay(0.5);
+          delay.delayTime.value = hall.tapDelaysSec[i];
+
+          const tapGain = created.createGain();
+          tapGain.gain.value = TAP_GAINS[i];
+
+          const fbGain = created.createGain();
+          fbGain.gain.value = fbPerTap;
+
+          dampingNode.connect(delay);
+          delay.connect(tapGain);
+          if (canPan) {
+            const tapPan = created.createStereoPanner();
+            tapPan.pan.value = TAP_PANS[i];
+            tapGain.connect(tapPan);
+            tapPan.connect(gain);
+          } else {
+            tapGain.connect(gain);
+          }
+          delay.connect(fbGain);
+          fbGain.connect(dampingNode);
+
+          delays.push(delay);
+          feedbacks.push(fbGain);
+        }
+      }
+
       ctx = created;
+      dryBus = dry;
       masterGain = gain;
       compressor = comp;
       masterFilter = filter;
+      reverbSend = sendNode;
+      reverbDamping = dampingNode;
+      tapDelays = delays;
+      tapFeedbackGains = feedbacks;
       return created;
     } catch {
       return null;
@@ -89,7 +185,7 @@ export function createOrchestraSynth(): OrchestraSynth {
   }
 
   function playTone(opts: ToneOptions): void {
-    if (!enabled || !ctx || !masterGain || ctx.state !== 'running') return;
+    if (!enabled || !ctx || !dryBus || ctx.state !== 'running') return;
     if (!Number.isFinite(opts.freq) || opts.freq <= 20) return;
 
     const now = ctx.currentTime + (opts.startOffsetSec ?? 0);
@@ -111,15 +207,31 @@ export function createOrchestraSynth(): OrchestraSynth {
     env.gain.linearRampToValueAtTime(peakGain, now + attack);
     env.gain.exponentialRampToValueAtTime(0.0001, now + attack + decay);
 
+    const hall = HALLS[currentHallId] ?? HALLS.cedar_salon;
+    const panner = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+
     osc.connect(filter);
     filter.connect(env);
-    env.connect(masterGain);
+    if (panner) {
+      panner.pan.setValueAtTime(clampPan((opts.pan ?? 0) * hall.stereoWidth), now);
+      env.connect(panner);
+      panner.connect(dryBus);
+      if (reverbSend) {
+        panner.connect(reverbSend);
+      }
+    } else {
+      env.connect(dryBus);
+      if (reverbSend) {
+        env.connect(reverbSend);
+      }
+    }
 
     const stopAt = now + attack + decay + 0.02;
     osc.onended = () => {
       osc.disconnect();
       filter.disconnect();
       env.disconnect();
+      panner?.disconnect();
     };
     osc.start(now);
     osc.stop(stopAt);
@@ -183,10 +295,23 @@ export function createOrchestraSynth(): OrchestraSynth {
       return enabled;
     },
 
+    setHall(hallId: HallId): void {
+      if (!HALLS[hallId]) return;
+      currentHallId = hallId;
+      if (ctx) {
+        applyHall(hallId);
+      }
+    },
+
     triggerStep(step: number, measure: number, state: GameState): void {
       if (!enabled) return;
       const activeCtx = ctx;
       if (!activeCtx || activeCtx.state !== 'running') return;
+
+      if (state.hall && HALLS[state.hall] && state.hall !== currentHallId) {
+        currentHallId = state.hall;
+        applyHall(state.hall);
+      }
 
       const s = ((Math.floor(step) % 16) + 16) % 16;
       const m = Math.max(0, Math.floor(measure));
@@ -206,6 +331,7 @@ export function createOrchestraSynth(): OrchestraSynth {
           attackSec: 0.004,
           decaySec: Math.min(0.08, stepSec * 0.45),
           cutoffHz: isDownbeat ? 1500 : 1100,
+          pan: VOICE_PAN.metronome,
         });
       }
 
@@ -219,6 +345,7 @@ export function createOrchestraSynth(): OrchestraSynth {
           attackSec: 0.04,
           decaySec: stepSec * 6.5,
           cutoffHz: 560,
+          pan: VOICE_PAN.cello,
         });
         playTone({
           freq: midiToFreq(scaleMidi(mode, degree, -1)),
@@ -227,6 +354,7 @@ export function createOrchestraSynth(): OrchestraSynth {
           attackSec: 0.03,
           decaySec: stepSec * 7.0,
           cutoffHz: 420,
+          pan: VOICE_PAN.cello,
         });
       }
 
@@ -241,6 +369,7 @@ export function createOrchestraSynth(): OrchestraSynth {
           attackSec: 0.025,
           decaySec: stepSec * 2.2,
           cutoffHz: 1850,
+          pan: VOICE_PAN.violin,
         });
       }
 
@@ -256,6 +385,7 @@ export function createOrchestraSynth(): OrchestraSynth {
           attackSec: 0.035,
           decaySec: stepSec * (accentStep ? 3.8 : 3.0),
           cutoffHz: 2600,
+          pan: VOICE_PAN.flute,
         });
       }
 
@@ -269,6 +399,7 @@ export function createOrchestraSynth(): OrchestraSynth {
           attackSec: 0.06,
           decaySec: stepSec * 6.0,
           cutoffHz: 720,
+          pan: VOICE_PAN.horn,
         });
       }
 
@@ -283,12 +414,19 @@ export function createOrchestraSynth(): OrchestraSynth {
           attackSec: 0.008,
           decaySec: stepSec * 3.2,
           cutoffHz: 2900,
+          pan: VOICE_PAN.harp,
         });
       }
     },
 
-    playPremiereChord(modeId: ModeId): void {
+    playPremiereChord(modeId: ModeId, hallId?: HallId): void {
       if (!enabled) return;
+      if (hallId && HALLS[hallId] && hallId !== currentHallId) {
+        currentHallId = hallId;
+        if (ctx) {
+          applyHall(hallId);
+        }
+      }
       const activeCtx = ensureContext();
       if (!activeCtx) return;
 
@@ -303,6 +441,7 @@ export function createOrchestraSynth(): OrchestraSynth {
             attackSec: 0.04,
             decaySec: 1.6,
             cutoffHz: 2200,
+            pan: PREMIERE_PANS[idx] ?? 0,
             startOffsetSec: idx * 0.075,
           });
         });

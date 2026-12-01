@@ -1,15 +1,24 @@
 <script lang="ts">
-  import { BASE_OFFLINE_CAP_SEC, OFFSTAGE_CAP_BONUS_SEC, UPGRADES, UPGRADE_ORDER } from '../engine/data';
+  import {
+    BASE_OFFLINE_CAP_SEC,
+    HALLS,
+    HALL_ORDER,
+    OFFSTAGE_CAP_BONUS_SEC,
+    UPGRADES,
+    UPGRADE_ORDER,
+  } from '../engine/data';
   import { formatDuration, formatNumber, getUpgradeCost } from '../engine/sim';
-  import type { GameState, Metrics, UpgradeId } from '../engine/types';
+  import type { GameState, HallId, Metrics, UpgradeId } from '../engine/types';
 
   interface Props {
     gameState: GameState;
     metrics: Metrics;
     onBuyUpgrade: (id: UpgradeId) => void;
+    onUnlockHall: (id: HallId) => void;
+    onSelectHall: (id: HallId) => void;
   }
 
-  let { gameState, metrics, onBuyUpgrade }: Props = $props();
+  let { gameState, metrics, onBuyUpgrade, onUnlockHall, onSelectHall }: Props = $props();
 
   function formatUpgradeBonus(id: UpgradeId, level: number): string {
     switch (id) {
@@ -50,6 +59,58 @@
       </div>
     </div>
   </section>
+
+  <h2 class="section-label">Acoustic Venues</h2>
+
+  <div class="venue-list" aria-label="Acoustic Venues">
+    {#each HALL_ORDER as hallId (hallId)}
+      {@const def = HALLS[hallId]}
+      {@const unlocked = gameState.unlockedHalls.includes(hallId)}
+      {@const selected = gameState.hall === hallId}
+      {@const affordable = !unlocked && gameState.resonance >= def.unlockCost}
+      <article class="card venue-card" class:selected>
+        <div class="venue-row">
+          <div class="venue-info">
+            <div class="venue-head">
+              <h3 class="venue-name">{def.name}</h3>
+              <span class="badge" class:accent={selected} class:slate={!selected}>{def.tag}</span>
+            </div>
+            <p class="venue-desc muted-text">{def.summary}</p>
+          </div>
+
+          {#if selected}
+            <button
+              type="button"
+              class="btn btn-primary venue-btn venue-active tabular"
+              disabled
+              aria-pressed="true"
+            >
+              <span class="buy-action">Active</span>
+            </button>
+          {:else if unlocked}
+            <button
+              type="button"
+              class="btn btn-secondary venue-btn tabular"
+              onclick={() => onSelectHall(hallId)}
+            >
+              <span class="buy-action">Select</span>
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="btn venue-btn tabular"
+              class:btn-primary={affordable}
+              disabled={!affordable}
+              onclick={() => onUnlockHall(hallId)}
+            >
+              <span class="buy-action">Unlock</span>
+              <span class="buy-cost">{formatNumber(def.unlockCost)} Res</span>
+            </button>
+          {/if}
+        </div>
+      </article>
+    {/each}
+  </div>
 
   <h2 class="section-label">Hall & Technique Upgrades</h2>
 
@@ -127,6 +188,67 @@
 
   .summary-item strong.warn {
     color: var(--warning);
+  }
+
+  .venue-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .venue-card {
+    padding: 11px 12px;
+  }
+
+  .venue-card.selected {
+    border-color: var(--accent);
+    background-color: color-mix(in srgb, var(--accent-soft) 70%, var(--card));
+  }
+
+  .venue-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+  }
+
+  .venue-info {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .venue-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 3px;
+  }
+
+  .venue-name {
+    margin: 0;
+    font-size: 0.93rem;
+    font-weight: 700;
+  }
+
+  .venue-desc {
+    margin: 0;
+    font-size: 0.76rem;
+    line-height: 1.3;
+  }
+
+  .venue-btn {
+    flex-shrink: 0;
+    min-width: 92px;
+    min-height: 44px;
+    flex-direction: column;
+    gap: 1px;
+    padding: 7px 10px;
+  }
+
+  .venue-btn.venue-active:disabled {
+    opacity: 1;
+    cursor: default;
   }
 
   .upgrade-list {
