@@ -358,4 +358,125 @@ describe('Orchestra Synthesizer', () => {
     expect(() => synth.playPremiereChord('c_major', 'stone_vault')).not.toThrow();
     expect(createdOscillators.length).toBe(7); // 1 metronome + 1 violin + 5 chord notes
   });
+
+  it('plays Imitative Canon with Flute entering at step 4 an octave above Violin step 0', async () => {
+    const { MockAudioContext, createdOscillators } = createMockAudioContext();
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    const synth = createOrchestraSynth();
+    await synth.setEnabled(true);
+
+    const state = createInitialState();
+    state.form = 'canon';
+    state.voices.metronome = 0; // isolate violin & flute (remember synth checks (voices.metronome ?? 0) >= 1)
+    state.voices.violin = 1;
+    state.voices.flute = 1;
+
+    // Step 0: only Violin triggers (Flute rests until step 4)
+    synth.triggerStep(0, 0, state);
+    expect(createdOscillators).toHaveLength(1);
+    const violinStep0Freq = createdOscillators[0].freq;
+
+    // Step 4: Violin + Flute (Flute imitates Violin step 0 one octave higher = 2x freq)
+    const beforeStep4 = createdOscillators.length;
+    synth.triggerStep(4, 0, state);
+    const step4Oscs = createdOscillators.slice(beforeStep4);
+    expect(step4Oscs).toHaveLength(2);
+    const fluteStep4Freq = step4Oscs[1].freq;
+    expect(fluteStep4Freq).toBeCloseTo(violinStep0Freq * 2, 6);
+
+    // Harp enters on Canon off-steps [3, 7, 11, 15]
+    state.voices.violin = 0;
+    state.voices.flute = 0;
+    state.voices.harp = 1;
+    const beforeStep1 = createdOscillators.length;
+    synth.triggerStep(1, 0, state);
+    expect(createdOscillators).toHaveLength(beforeStep1); // silent on strophic step 1
+    synth.triggerStep(3, 0, state);
+    expect(createdOscillators).toHaveLength(beforeStep1 + 1);
+  });
+
+  it('plays Passacaglia descending tonic-anchored ground bass and evolving 4-bar Violin variations', async () => {
+    const { MockAudioContext, createdOscillators } = createMockAudioContext();
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    const synth = createOrchestraSynth();
+    await synth.setEnabled(true);
+
+    // 1. Descending tonic-anchored Cello ground bass on [0, 4, 8, 12], even in Era II (measure 1 chordRoot != 0)
+    const bassState = createInitialState();
+    bassState.form = 'passacaglia';
+    bassState.eraIndex = 1;
+    bassState.voices.metronome = 0;
+    bassState.voices.cello = 1;
+
+    const bassFreqs: number[] = [];
+    for (const step of [0, 4, 8, 12]) {
+      const before = createdOscillators.length;
+      synth.triggerStep(step, 1, bassState);
+      const added = createdOscillators.slice(before);
+      expect(added).toHaveLength(2); // triangle + sine layer
+      bassFreqs.push(added[0].freq);
+    }
+    // Strictly descending across the bar and anchored at C3 (MIDI 48 = 130.81Hz)
+    expect(bassFreqs[0]).toBeCloseTo(440 * Math.pow(2, (48 - 69) / 12), 4);
+    expect(bassFreqs[0]).toBeGreaterThan(bassFreqs[1]);
+    expect(bassFreqs[1]).toBeGreaterThan(bassFreqs[2]);
+    expect(bassFreqs[2]).toBeGreaterThan(bassFreqs[3]);
+
+    // 2. Violin evolves across bars 0..3 (2 notes -> 4 notes -> 8 notes -> 8 syncopated notes)
+    const violinState = createInitialState();
+    violinState.form = 'passacaglia';
+    violinState.voices.metronome = 0;
+    violinState.voices.violin = 1;
+
+    const barNoteCounts: number[] = [];
+    for (let bar = 0; bar < 4; bar++) {
+      const before = createdOscillators.length;
+      for (let step = 0; step < 16; step++) {
+        synth.triggerStep(step, bar, violinState);
+      }
+      barNoteCounts.push(createdOscillators.length - before);
+    }
+    expect(barNoteCounts).toEqual([2, 4, 8, 8]);
+  });
+
+  it('shifts Minimalist Phase Flute and Harp patterns across measures', async () => {
+    const { MockAudioContext, createdOscillators } = createMockAudioContext();
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    const synth = createOrchestraSynth();
+    await synth.setEnabled(true);
+
+    const state = createInitialState();
+    state.form = 'minimalist_phase';
+    state.voices.metronome = 0;
+    state.voices.flute = 1;
+    state.voices.harp = 1;
+    state.voices.horn = 1;
+
+    const collectTriggeredSteps = (measure: number) => {
+      const steps: number[] = [];
+      for (let step = 0; step < 16; step++) {
+        const before = createdOscillators.length;
+        synth.triggerStep(step, measure, state);
+        if (createdOscillators.length > before) {
+          steps.push(step);
+        }
+      }
+      return steps;
+    };
+
+    const m0Steps = collectTriggeredSteps(0);
+    const m1Steps = collectTriggeredSteps(1);
+    const m2Steps = collectTriggeredSteps(2);
+
+    // Measure 0: Flute [0,3,6,10,12] + Harp [1,5,9,13] + Horn [0]
+    expect(m0Steps).toEqual([0, 1, 3, 5, 6, 9, 10, 12, 13]);
+    // Measure 1: Flute [1,4,7,11,13] + Harp [3,7,11,15] + Horn [8]
+    expect(m1Steps).toEqual([1, 3, 4, 7, 8, 11, 13, 15]);
+    // Measure 2 shifts further
+    expect(m2Steps).not.toEqual(m0Steps);
+    expect(m2Steps).not.toEqual(m1Steps);
+  });
 });

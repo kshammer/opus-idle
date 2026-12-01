@@ -1,7 +1,16 @@
 <script lang="ts">
-  import { MAX_BPM, MIN_BPM, MODES, MODE_ORDER, VOICES, VOICE_ORDER } from '../engine/data';
+  import {
+    FORMS,
+    FORM_ORDER,
+    MAX_BPM,
+    MIN_BPM,
+    MODES,
+    MODE_ORDER,
+    VOICES,
+    VOICE_ORDER,
+  } from '../engine/data';
   import { formatNumber, getVoiceCost } from '../engine/sim';
-  import type { GameState, Metrics, ModeId, VoiceId } from '../engine/types';
+  import type { FormId, GameState, Metrics, ModeId, VoiceId } from '../engine/types';
 
   interface Props {
     gameState: GameState;
@@ -9,10 +18,21 @@
     onBuyVoice: (id: VoiceId) => void;
     onSetBpm: (bpm: number) => void;
     onSetMode: (modeId: ModeId) => void;
+    onUnlockForm: (formId: FormId) => void;
+    onSelectForm: (formId: FormId) => void;
   }
 
-  let { gameState, metrics, onBuyVoice, onSetBpm, onSetMode }: Props = $props();
+  let {
+    gameState,
+    metrics,
+    onBuyVoice,
+    onSetBpm,
+    onSetMode,
+    onUnlockForm,
+    onSelectForm,
+  }: Props = $props();
 
+  let formDef = $derived(FORMS[metrics.formId] ?? FORMS.strophic);
   let stringsSynergyActive = $derived(gameState.voices.cello >= 1 && gameState.voices.violin >= 1);
   let tempoOptimal = $derived(gameState.bpm <= metrics.optimalBpm);
 </script>
@@ -83,6 +103,42 @@
         {/each}
       </div>
     </div>
+
+    <div class="forms-block">
+      <span class="modes-label">Musical Form</span>
+      <div class="form-grid" role="group" aria-label="Musical Form">
+        {#each FORM_ORDER as formId (formId)}
+          {@const form = FORMS[formId]}
+          {@const unlocked = gameState.unlockedForms.includes(formId)}
+          {@const selected = gameState.form === formId}
+          {@const affordable = !unlocked && gameState.resonance >= form.unlockCost}
+          <button
+            type="button"
+            aria-pressed={selected}
+            class="form-pill"
+            class:selected
+            class:locked={!unlocked}
+            class:unlockable={affordable}
+            disabled={!unlocked && !affordable}
+            onclick={() => (unlocked ? onSelectForm(formId) : onUnlockForm(formId))}
+          >
+            <span class="form-head">
+              <strong class="form-name">{form.name}</strong>
+              {#if selected}
+                <span class="form-tag">Active</span>
+              {:else if unlocked}
+                <span class="form-tag">{form.tag}</span>
+              {:else}
+                <span class="form-cost tabular" class:affordable>
+                  Unlock · {formatNumber(form.unlockCost)} Res
+                </span>
+              {/if}
+            </span>
+            <span class="form-summary">{form.summary}</span>
+          </button>
+        {/each}
+      </div>
+    </div>
   </section>
 
   <h2 class="section-label">Orchestra Voices</h2>
@@ -114,12 +170,20 @@
                 <span class="badge" class:positive={metrics.polyrhythmActive}>
                   3:2 Polyrhythm
                 </span>
+                {#if metrics.canonActive}
+                  <span class="badge positive">Canon Echo</span>
+                {/if}
               {:else if voiceId === 'cello' || voiceId === 'violin'}
                 {#if stringsSynergyActive}
                   <span class="badge positive">String Synergy</span>
                 {/if}
+                {#if voiceId === 'violin' && metrics.canonActive}
+                  <span class="badge positive">Canon Echo</span>
+                {/if}
                 {#if voiceId === 'cello'}
-                  <span class="badge slate tabular">+{def.groundingWeight} Grounding</span>
+                  <span class="badge slate tabular">
+                    +{(def.groundingWeight * formDef.celloGroundingMult).toFixed(1)} Grounding
+                  </span>
                 {/if}
               {:else if voiceId === 'horn'}
                 <span class="badge" class:warning={metrics.brassMud > 0}>
@@ -235,6 +299,81 @@
 
   .mode-summary {
     font-size: 0.72rem;
+    color: var(--muted);
+  }
+
+  .forms-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 12px;
+  }
+
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 7px;
+  }
+
+  .form-pill {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 3px;
+    padding: 8px 10px;
+    min-height: 54px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background-color: var(--card-subtle);
+    text-align: left;
+  }
+
+  .form-pill.selected {
+    border-color: var(--accent);
+    background-color: var(--accent-soft);
+  }
+
+  .form-pill.unlockable {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border) 45%);
+  }
+
+  .form-pill.locked:not(.unlockable) {
+    opacity: 0.62;
+  }
+
+  .form-head {
+    width: 100%;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .form-name {
+    font-size: 0.82rem;
+    color: var(--ink);
+  }
+
+  .form-tag {
+    font-size: 0.67rem;
+    font-weight: 600;
+    color: var(--accent);
+  }
+
+  .form-cost {
+    font-size: 0.67rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  .form-cost.affordable {
+    color: var(--accent);
+  }
+
+  .form-summary {
+    font-size: 0.7rem;
+    line-height: 1.3;
     color: var(--muted);
   }
 

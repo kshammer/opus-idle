@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   BASE_OFFLINE_CAP_SEC,
   ERAS,
+  FORMS,
+  FORM_ORDER,
   HALLS,
   HALL_ORDER,
   MAX_AD_BOOST_SEC,
@@ -11,6 +13,7 @@ import {
   REWARDED_BOOST_CHUNK_SEC,
   UPGRADES,
   VOICES,
+  getFormVoiceSteps,
 } from './data';
 import {
   buyUpgrade,
@@ -25,14 +28,17 @@ import {
   getUpgradeCost,
   getVoiceCost,
   grantRewardedBoost,
+  normalizeUnlockedForms,
   normalizeUnlockedHalls,
   premiere,
   serializeState,
+  setForm,
   setHall,
   setMode,
   setTempo,
   simulateOffline,
   tick,
+  unlockForm,
   unlockHall,
   unlockPatronPass,
 } from './sim';
@@ -46,12 +52,16 @@ describe('Opus Simulation Engine', () => {
     expect(state.voices.cello).toBe(0);
     expect(state.bpm).toBe(84);
     expect(state.mode).toBe('c_major');
+    expect(state.form).toBe('strophic');
+    expect(state.unlockedForms).toEqual(['strophic']);
     expect(state.hall).toBe('cedar_salon');
     expect(state.unlockedHalls).toEqual(['cedar_salon']);
     expect(state.patronUnlocked).toBe(false);
     expect(state.adBoostRemainingSec).toBe(0);
 
     const metrics = computeMetrics(state);
+    expect(metrics.formId).toBe('strophic');
+    expect(metrics.canonActive).toBe(false);
     expect(metrics.hallId).toBe('cedar_salon');
     expect(metrics.baseRate).toBeCloseTo(1.0, 6);
     expect(metrics.clarity).toBe(1);
@@ -561,5 +571,208 @@ describe('Opus Simulation Engine', () => {
     expect(normalized.hall).toBe('stone_vault');
 
     expect(normalizeUnlockedHalls('not-an-array')).toEqual(['cedar_salon']);
+  });
+
+  it('unlocks and switches Musical Forms with cost, ownership, and fallback guards', () => {
+    expect(FORM_ORDER).toEqual(['strophic', 'canon', 'passacaglia', 'minimalist_phase']);
+    const state = createInitialState();
+
+    // Cannot select locked form or re-unlock Strophic
+    expect(setForm(state, 'canon')).toBe(false);
+    expect(state.form).toBe('strophic');
+    expect(unlockForm(state, 'strophic')).toBe(false);
+
+    // Cannot unlock without sufficient Resonance
+    state.resonance = FORMS.canon.unlockCost - 1;
+    expect(unlockForm(state, 'canon')).toBe(false);
+    expect(state.unlockedForms).toEqual(['strophic']);
+
+    // Unlocking deducts cost, adds to unlockedForms, and auto-selects
+    state.resonance = FORMS.canon.unlockCost + 150;
+    expect(unlockForm(state, 'canon')).toBe(true);
+    expect(state.resonance).toBe(150);
+    expect(state.unlockedForms).toEqual(['strophic', 'canon']);
+    expect(state.form).toBe('canon');
+
+    // Re-unlocking does not charge again
+    state.resonance = 5000;
+    expect(unlockForm(state, 'canon')).toBe(false);
+    expect(state.resonance).toBe(5000);
+
+    // Switching between unlocked forms works; invalid IDs rejected
+    expect(setForm(state, 'strophic')).toBe(true);
+    expect(state.form).toBe('strophic');
+    expect(setForm(state, 'canon')).toBe(true);
+    expect(state.form).toBe('canon');
+    // @ts-expect-error verifying runtime resilience against invalid form id
+    expect(setForm(state, 'rondo')).toBe(false);
+    // @ts-expect-error verifying runtime resilience against invalid form id
+    expect(unlockForm(state, 'rondo')).toBe(false);
+
+    // Locked form forced on state falls back to strophic in computeMetrics
+    state.form = 'passacaglia';
+    expect(computeMetrics(state).formId).toBe('strophic');
+  });
+
+  it('models Imitative Canon, Passacaglia, and Minimalist Phase math and Premiere persistence', () => {
+    // 1. Imitative Canon: +14% Harmony (+0.35 cap), Canon Echo (+0.22 * counterpointMult) when Violin+Flute >= 1, -4 BPM
+    const base = createInitialState();
+    base.mode = 'd_dorian';
+    base.voices.violin = 1;
+    base.voices.flute = 1;
+    base.resonance = 100_000;
+
+    const strophicMetrics = computeMetrics(base);
+    expect(strophicMetrics.canonActive).toBe(false);
+    expect(strophicMetrics.optimalBpm).toBe(92);
+
+    const canonState = structuredClone(base);
+    expect(unlockForm(canonState, 'canon')).toBe(true);
+    const canonMetrics = computeMetrics(canonState);
+    expect(canonMetrics.formId).toBe('canon');
+    expect(canonMetrics.canonActive).toBe(true);
+    expect(canonMetrics.optimalBpm).toBe(88);
+    expect(canonMetrics.harmonyMult).toBeGreaterThan(strophicMetrics.harmonyMult * 1.14);
+
+    // Canon inactive if Violin or Flute missing
+    const canonNoFlute = structuredClone(canonState);
+    canonNoFlute.voices.flute = 0;
+    expect(computeMetrics(canonNoFlute).canonActive).toBe(false);
+
+    // Verify Harmony cap expansion (+0.35 in Canon)
+    const capTest = createInitialState();
+    capTest.resonance = 100_000;
+    capTest.mode = 'c_major';
+    capTest.voices.cello = 5;
+    capTest.voices.violin = 5;
+    capTest.voices.flute = 5;
+    capTest.voices.harp = 5;
+    capTest.upgrades.counterpoint = 8;
+    expect(computeMetrics(capTest).harmonyMult).toBeCloseTo(3.5, 6);
+    unlockForm(capTest, 'canon');
+    expect(computeMetrics(capTest).harmonyMult).toBeCloseTo(3.85, 6);
+
+    // 2. Passacaglia: +35% Cello Grounding, +18% Mastery, +8% Harmony (+0.25 cap), -6 BPM
+    const passState = createInitialState();
+    passState.mode = 'd_dorian';
+    passState.voices.cello = 2; // raw cello grounding 4.4
+    passState.voices.horn = 2; // brass weight 6.0
+    passState.resonance = 100_000;
+    const prePass = computeMetrics(passState);
+    expect(prePass.groundingWeight).toBeCloseTo(0.3 + 4.4, 6);
+    expect(prePass.brassMud).toBeGreaterThan(0);
+
+    expect(unlockForm(passState, 'passacaglia')).toBe(true);
+    const passMetrics = computeMetrics(passState);
+    expect(passMetrics.formId).toBe('passacaglia');
+    expect(passMetrics.optimalBpm).toBe(86);
+    expect(passMetrics.groundingWeight).toBeCloseTo(0.3 + 4.4 * 1.35, 6);
+    expect(passMetrics.brassMud).toBeLessThan(prePass.brassMud);
+
+    // Passacaglia +18% Mastery speed at clean clarity
+    const cleanPass = createInitialState();
+    cleanPass.resonance = 100_000;
+    const baseMastery = computeMetrics(cleanPass).masteryPerSec;
+    unlockForm(cleanPass, 'passacaglia');
+    expect(computeMetrics(cleanPass).masteryPerSec).toBeCloseTo(baseMastery * 1.18, 10);
+
+    // Passacaglia Tempo Fatigue hint includes form offset
+    setTempo(cleanPass, 90);
+    const passFatigue = computeMetrics(cleanPass);
+    expect(passFatigue.tempoFatigue).toBeGreaterThan(0);
+    expect(passFatigue.clarityHint).toContain('Tempo Fatigue');
+    expect(passFatigue.clarityHint).toContain('Passacaglia -6 BPM');
+
+    // 3. Minimalist Phase: +10 BPM limit, +35% Polyrhythm, +5% Mastery, -20% Cello Grounding
+    const phaseState = createInitialState();
+    phaseState.mode = 'd_dorian';
+    phaseState.voices.cello = 2; // grounding 4.4 -> 4.4 * 0.8 = 3.52
+    phaseState.voices.flute = 1;
+    phaseState.voices.horn = 2;
+    phaseState.resonance = 100_000;
+    const prePhase = computeMetrics(phaseState);
+
+    expect(unlockForm(phaseState, 'minimalist_phase')).toBe(true);
+    const phaseMetrics = computeMetrics(phaseState);
+    expect(phaseMetrics.formId).toBe('minimalist_phase');
+    expect(phaseMetrics.optimalBpm).toBe(102);
+    expect(phaseMetrics.groundingWeight).toBeCloseTo(0.3 + 4.4 * 0.8 + 0.9, 6);
+    expect(phaseMetrics.harmonyMult).toBeGreaterThan(prePhase.harmonyMult);
+    expect(phaseMetrics.brassMud).toBeGreaterThan(prePhase.brassMud);
+    expect(phaseMetrics.clarityHint).toContain('Brass Mud');
+    expect(phaseMetrics.clarityHint).toContain('Minimalist Phase');
+
+    // Premiere preserves unlocked forms and active form selection
+    phaseState.mastery = 100;
+    const premRes = premiere(phaseState);
+    expect(premRes).not.toBeNull();
+    expect(phaseState.form).toBe('minimalist_phase');
+    expect(phaseState.unlockedForms).toEqual(['strophic', 'minimalist_phase']);
+  });
+
+  it('migrates legacy saves without form fields and sanitizes dirty form JSON', () => {
+    const legacy = JSON.stringify({
+      schemaVersion: 1,
+      lastSavedAt: 12345,
+      resonance: 500,
+      mode: 'd_dorian',
+      hall: 'cedar_salon',
+      unlockedHalls: ['cedar_salon'],
+    });
+    const migrated = deserializeState(legacy, 20000);
+    expect(migrated.form).toBe('strophic');
+    expect(migrated.unlockedForms).toEqual(['strophic']);
+
+    const dirtyForms = JSON.stringify({
+      form: 'minimalist_phase',
+      unlockedForms: ['bogus', 99, 'canon', 'canon'],
+    });
+    const sanitized = deserializeState(dirtyForms, 20000);
+    expect(sanitized.unlockedForms).toEqual(['strophic', 'canon']);
+    expect(sanitized.form).toBe('strophic');
+
+    const validOutOfOrder = JSON.stringify({
+      form: 'passacaglia',
+      unlockedForms: ['passacaglia', 'strophic', 'passacaglia'],
+    });
+    const normalized = deserializeState(validOutOfOrder, 20000);
+    expect(normalized.unlockedForms).toEqual(['strophic', 'passacaglia']);
+    expect(normalized.form).toBe('passacaglia');
+
+    expect(normalizeUnlockedForms('not-an-array')).toEqual(['strophic']);
+  });
+
+  it('computes form-specific step patterns via getFormVoiceSteps with measure guards', () => {
+    // Strophic matches VOICES steps
+    expect(getFormVoiceSteps('strophic', 'flute', 0)).toEqual([0, 6, 12]);
+
+    // Canon: Flute enters 1 beat later (step 4)
+    expect(getFormVoiceSteps('canon', 'flute', 0)).toEqual([4, 6, 8, 10, 12, 14]);
+    expect(getFormVoiceSteps('canon', 'harp', 0)).toEqual([3, 7, 11, 15]);
+
+    // Passacaglia: Violin evolves across 4 bars, Flute alternates, Cello quarter notes
+    expect(getFormVoiceSteps('passacaglia', 'cello', 0)).toEqual([0, 4, 8, 12]);
+    expect(getFormVoiceSteps('passacaglia', 'violin', 0)).toEqual([0, 8]);
+    expect(getFormVoiceSteps('passacaglia', 'violin', 1)).toEqual([0, 4, 8, 12]);
+    expect(getFormVoiceSteps('passacaglia', 'violin', 2)).toEqual([0, 2, 4, 6, 8, 10, 12, 14]);
+    expect(getFormVoiceSteps('passacaglia', 'violin', 3)).toEqual([0, 2, 3, 6, 8, 10, 11, 14]);
+    expect(getFormVoiceSteps('passacaglia', 'violin', 4)).toEqual([0, 8]);
+    expect(getFormVoiceSteps('passacaglia', 'flute', 0)).toEqual([4, 12]);
+    expect(getFormVoiceSteps('passacaglia', 'flute', 1)).toEqual([2, 6, 10, 14]);
+    expect(getFormVoiceSteps('passacaglia', 'horn', 0)).toEqual([0]);
+    expect(getFormVoiceSteps('passacaglia', 'harp', 0)).toEqual([0, 6, 12]);
+
+    // Minimalist Phase: additive cello, shifting flute & harp, alternating horn
+    expect(getFormVoiceSteps('minimalist_phase', 'cello', 0)).toEqual([0, 3, 6, 8, 11, 14]);
+    expect(getFormVoiceSteps('minimalist_phase', 'flute', 0)).toEqual([0, 3, 6, 10, 12]);
+    expect(getFormVoiceSteps('minimalist_phase', 'flute', 1)).toEqual([1, 4, 7, 11, 13]);
+    expect(getFormVoiceSteps('minimalist_phase', 'harp', 0)).toEqual([1, 5, 9, 13]);
+    expect(getFormVoiceSteps('minimalist_phase', 'harp', 1)).toEqual([3, 7, 11, 15]);
+    expect(getFormVoiceSteps('minimalist_phase', 'horn', 0)).toEqual([0]);
+    expect(getFormVoiceSteps('minimalist_phase', 'horn', 1)).toEqual([8]);
+
+    // Non-finite / negative measure guard
+    expect(getFormVoiceSteps('passacaglia', 'violin', -3)).toEqual([0, 8]);
+    expect(getFormVoiceSteps('passacaglia', 'violin', NaN)).toEqual([0, 8]);
   });
 });

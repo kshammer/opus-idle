@@ -2,6 +2,8 @@ export type VoiceId = 'metronome' | 'cello' | 'violin' | 'flute' | 'horn' | 'har
 
 export type ModeId = 'c_major' | 'd_dorian' | 'a_minor' | 'f_lydian';
 
+export type FormId = 'strophic' | 'canon' | 'passacaglia' | 'minimalist_phase';
+
 export type HallId = 'cedar_salon' | 'vienna_hall' | 'stone_vault';
 
 export type UpgradeId =
@@ -42,6 +44,21 @@ export interface ModeDef {
   harmonyMult: number;
   harmonyCap: number;
   tempoThresholdOffset: number;
+}
+
+export interface FormDef {
+  id: FormId;
+  name: string;
+  shortName: string;
+  tag: string;
+  summary: string;
+  unlockCost: number;
+  harmonyMult: number;
+  harmonyCapBonus: number;
+  polyrhythmMult: number;
+  masteryMult: number;
+  tempoThresholdOffset: number;
+  celloGroundingMult: number;
 }
 
 export interface HallDef {
@@ -104,6 +121,8 @@ export interface GameState {
   premieres: number;
   bpm: number;
   mode: ModeId;
+  form: FormId;
+  unlockedForms: FormId[];
   hall: HallId;
   unlockedHalls: HallId[];
   voices: Record<VoiceId, number>;
@@ -114,6 +133,7 @@ export interface Metrics {
   bpm: number;
   optimalBpm: number;
   modeId: ModeId;
+  formId: FormId;
   hallId: HallId;
   era: EraDef;
   isEncore: boolean;
@@ -131,6 +151,7 @@ export interface Metrics {
   acclaimPreview: number;
   offlineCapSec: number;
   polyrhythmActive: boolean;
+  canonActive: boolean;
   activeVoiceCount: number;
   brassWeight: number;
   groundingWeight: number;

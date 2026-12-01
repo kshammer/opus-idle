@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { HALLS, MODES, VOICES, VOICE_ORDER } from '../engine/data';
+  import { FORMS, HALLS, MODES, VOICES, VOICE_ORDER, getFormVoiceSteps } from '../engine/data';
   import type { GameState, Metrics } from '../engine/types';
 
   interface Props {
@@ -14,6 +14,7 @@
   const STEPS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15] as const;
 
   let modeDef = $derived(MODES[gameState.mode] ?? MODES.c_major);
+  let formDef = $derived(FORMS[gameState.form] ?? FORMS.strophic);
   let hallDef = $derived(HALLS[gameState.hall] ?? HALLS.cedar_salon);
   let barNumber = $derived((currentMeasure % 4) + 1);
 </script>
@@ -23,7 +24,7 @@
     <div class="beat-title-group">
       <span class="serif beat-era">{metrics.era.name}</span>
       <span class="muted-text beat-meta tabular">
-        {modeDef.name} · {hallDef.shortName} · {gameState.bpm} BPM
+        {modeDef.name} · {formDef.shortName} · {hallDef.shortName} · {gameState.bpm} BPM
       </span>
     </div>
     <span class="badge tabular" aria-label="Current measure and step">
@@ -36,7 +37,8 @@
       {@const def = VOICES[voiceId]}
       {@const level = gameState.voices[voiceId] ?? 0}
       {@const unlocked = level >= 1}
-      {@const isFlutePoly = voiceId === 'flute' && metrics.polyrhythmActive}
+      {@const voiceSteps = getFormVoiceSteps(gameState.form, voiceId, currentMeasure)}
+      {@const isFlutePoly = voiceId === 'flute' && (metrics.polyrhythmActive || metrics.canonActive)}
       <div class="voice-row" class:locked={!unlocked}>
         <div class="voice-label">
           <span class="voice-short">{def.shortName}</span>
@@ -44,7 +46,7 @@
         </div>
         <div class="steps-track">
           {#each STEPS as step (step)}
-            {@const hasNote = def.steps.includes(step)}
+            {@const hasNote = voiceSteps.includes(step)}
             {@const isNow = step === currentStep}
             {@const isTriggering = unlocked && hasNote && isNow}
             <div

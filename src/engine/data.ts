@@ -1,5 +1,7 @@
 import type {
   EraDef,
+  FormDef,
+  FormId,
   HallDef,
   HallId,
   ModeDef,
@@ -243,6 +245,143 @@ export const MODES: Record<ModeId, ModeDef> = {
     tempoThresholdOffset: -8,
   },
 };
+
+export const FORM_ORDER: readonly FormId[] = [
+  'strophic',
+  'canon',
+  'passacaglia',
+  'minimalist_phase',
+];
+
+export const FORMS: Record<FormId, FormDef> = {
+  strophic: {
+    id: 'strophic',
+    name: 'Strophic',
+    shortName: 'Strophic',
+    tag: 'Balanced',
+    summary: 'Classic stanzaic baseline · full Tempo & Grounding',
+    unlockCost: 0,
+    harmonyMult: 1.0,
+    harmonyCapBonus: 0,
+    polyrhythmMult: 1.0,
+    masteryMult: 1.0,
+    tempoThresholdOffset: 0,
+    celloGroundingMult: 1.0,
+  },
+  canon: {
+    id: 'canon',
+    name: 'Imitative Canon',
+    shortName: 'Canon',
+    tag: 'Counterpoint',
+    summary: '+14% Harmony · Violin+Flute Canon Echo · −4 BPM',
+    unlockCost: 650,
+    harmonyMult: 1.14,
+    harmonyCapBonus: 0.35,
+    polyrhythmMult: 1.0,
+    masteryMult: 1.0,
+    tempoThresholdOffset: -4,
+    celloGroundingMult: 1.0,
+  },
+  passacaglia: {
+    id: 'passacaglia',
+    name: 'Passacaglia',
+    shortName: 'Passacaglia',
+    tag: 'Ground Bass',
+    summary: '+35% Cello Grounding · +18% Mastery · +8% Harmony · −6 BPM',
+    unlockCost: 4_800,
+    harmonyMult: 1.08,
+    harmonyCapBonus: 0.25,
+    polyrhythmMult: 1.0,
+    masteryMult: 1.18,
+    tempoThresholdOffset: -6,
+    celloGroundingMult: 1.35,
+  },
+  minimalist_phase: {
+    id: 'minimalist_phase',
+    name: 'Minimalist Phase',
+    shortName: 'Phase',
+    tag: 'Polyrhythmic',
+    summary: '+10 BPM limit · +35% Polyrhythm · −20% Cello Grounding',
+    unlockCost: 18_000,
+    harmonyMult: 1.0,
+    harmonyCapBonus: 0.3,
+    polyrhythmMult: 1.35,
+    masteryMult: 1.05,
+    tempoThresholdOffset: 10,
+    celloGroundingMult: 0.8,
+  },
+};
+
+const CANON_STEPS: Record<VoiceId, readonly number[]> = {
+  metronome: [0, 4, 8, 12],
+  cello: [0, 8],
+  violin: [0, 2, 4, 6, 8, 10, 12, 14],
+  flute: [4, 6, 8, 10, 12, 14],
+  horn: [0, 8],
+  harp: [3, 7, 11, 15],
+};
+
+const PASSACAGLIA_VIOLIN_BARS: readonly (readonly number[])[] = [
+  [0, 8],
+  [0, 4, 8, 12],
+  [0, 2, 4, 6, 8, 10, 12, 14],
+  [0, 2, 3, 6, 8, 10, 11, 14],
+];
+
+const PASSACAGLIA_FIXED_STEPS: Partial<Record<VoiceId, readonly number[]>> = {
+  metronome: [0, 4, 8, 12],
+  cello: [0, 4, 8, 12],
+  horn: [0],
+  harp: [0, 6, 12],
+};
+
+const PHASE_FLUTE_BASE = [0, 3, 6, 10, 12] as const;
+const PHASE_HARP_BASE = [1, 5, 9, 13] as const;
+
+const PHASE_FIXED_STEPS: Partial<Record<VoiceId, readonly number[]>> = {
+  metronome: [0, 4, 8, 12],
+  cello: [0, 3, 6, 8, 11, 14],
+  violin: [0, 2, 4, 6, 8, 10, 12, 14],
+};
+
+export function getFormVoiceSteps(
+  formId: FormId,
+  voiceId: VoiceId,
+  measure = 0
+): readonly number[] {
+  const m = Number.isFinite(measure) ? Math.max(0, Math.floor(measure)) : 0;
+  const bar = m % 4;
+  const fallback = VOICES[voiceId]?.steps ?? [];
+
+  switch (formId) {
+    case 'canon':
+      return CANON_STEPS[voiceId] ?? fallback;
+    case 'passacaglia':
+      if (voiceId === 'violin') {
+        return PASSACAGLIA_VIOLIN_BARS[bar] ?? PASSACAGLIA_VIOLIN_BARS[0];
+      }
+      if (voiceId === 'flute') {
+        return bar % 2 === 0 ? [4, 12] : [2, 6, 10, 14];
+      }
+      return PASSACAGLIA_FIXED_STEPS[voiceId] ?? fallback;
+    case 'minimalist_phase':
+      if (voiceId === 'flute') {
+        const shift = m % 8;
+        return PHASE_FLUTE_BASE.map((s) => (s + shift) % 16);
+      }
+      if (voiceId === 'horn') {
+        return m % 2 === 0 ? [0] : [8];
+      }
+      if (voiceId === 'harp') {
+        const shift = (m % 4) * 2;
+        return PHASE_HARP_BASE.map((s) => (s + shift) % 16);
+      }
+      return PHASE_FIXED_STEPS[voiceId] ?? fallback;
+    case 'strophic':
+    default:
+      return fallback;
+  }
+}
 
 export const HALL_ORDER: readonly HallId[] = ['cedar_salon', 'vienna_hall', 'stone_vault'];
 

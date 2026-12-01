@@ -17,15 +17,18 @@
     formatNumber,
     grantRewardedBoost,
     premiere,
+    setForm,
     setHall,
     setMode,
     setTempo,
     simulateOffline,
     tick,
+    unlockForm,
     unlockHall,
     unlockPatronPass,
   } from './engine/sim';
   import type {
+    FormId,
     GameState,
     HallId,
     ModeId,
@@ -234,6 +237,20 @@
     persistNow();
   }
 
+  function handleUnlockForm(formId: FormId): void {
+    if (unlockForm(gameState, formId)) {
+      void successHaptic(gameState.hapticsEnabled);
+      persistNow();
+    }
+  }
+
+  function handleSelectForm(formId: FormId): void {
+    if (setForm(gameState, formId)) {
+      void tapHaptic(gameState.hapticsEnabled);
+      persistNow();
+    }
+  }
+
   function handleUnlockHall(hallId: HallId): void {
     if (unlockHall(gameState, hallId)) {
       synth.setHall(gameState.hall);
@@ -406,6 +423,8 @@
         onBuyVoice={handleBuyVoice}
         onSetBpm={handleSetBpm}
         onSetMode={handleSetMode}
+        onUnlockForm={handleUnlockForm}
+        onSelectForm={handleSelectForm}
       />
     {:else if activeTab === 'hall'}
       <HallTab
