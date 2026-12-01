@@ -37,6 +37,7 @@ import type {
   ChairId,
   EraDef,
   EtudeId,
+  FirstStepsProgress,
   FormId,
   GameState,
   HallId,
@@ -109,6 +110,21 @@ function createInitialUpgrades(): Record<UpgradeId, number> {
     offstage: 0,
     baton: 0,
   };
+}
+
+function createInitialFirstStepsProgress(): FirstStepsProgress {
+  return {
+    hiredCello: false,
+    tunedTempo: false,
+    exploredMusic: false,
+  };
+}
+
+function ensureFirstStepsProgress(state: GameState): FirstStepsProgress {
+  if (!state.firstStepsProgress || typeof state.firstStepsProgress !== 'object') {
+    state.firstStepsProgress = createInitialFirstStepsProgress();
+  }
+  return state.firstStepsProgress;
 }
 
 function normalizeVoices(raw: unknown): Record<VoiceId, number> {
@@ -284,6 +300,9 @@ export function createInitialState(nowMs = Date.now()): GameState {
     hapticsEnabled: true,
     patronUnlocked: false,
     adBoostRemainingSec: 0,
+    introCompleted: false,
+    firstStepsDismissed: false,
+    firstStepsProgress: createInitialFirstStepsProgress(),
     mastery: 0,
     resonance: 0,
     runResonance: 0,
@@ -328,6 +347,9 @@ export function buyVoice(state: GameState, voiceId: VoiceId): boolean {
   }
   state.resonance -= cost;
   state.voices[voiceId] = Math.max(0, Math.floor(state.voices[voiceId] || 0)) + 1;
+  if (voiceId !== 'metronome') {
+    ensureFirstStepsProgress(state).hiredCello = true;
+  }
   return true;
 }
 
@@ -357,12 +379,17 @@ export function buyUpgrade(state: GameState, upgradeId: UpgradeId): boolean {
 
 export function setTempo(state: GameState, bpm: number): void {
   if (!Number.isFinite(bpm)) return;
-  state.bpm = clamp(Math.round(bpm), MIN_BPM, MAX_BPM);
+  const clamped = clamp(Math.round(bpm), MIN_BPM, MAX_BPM);
+  state.bpm = clamped;
+  if (clamped !== DEFAULT_BPM) {
+    ensureFirstStepsProgress(state).tunedTempo = true;
+  }
 }
 
 export function setMode(state: GameState, modeId: ModeId): void {
   if (!MODES[modeId]) return;
   state.mode = modeId;
+  ensureFirstStepsProgress(state).exploredMusic = true;
 }
 
 export function unlockHall(state: GameState, hallId: HallId): boolean {
@@ -526,6 +553,7 @@ export function unlockPiece(state: GameState, pieceId: PieceId): boolean {
   state.resonance -= def.unlockCost;
   state.unlockedPieces = normalizeUnlockedPieces([...unlocked, pieceId]);
   state.piece = pieceId;
+  ensureFirstStepsProgress(state).exploredMusic = true;
   return true;
 }
 
@@ -535,10 +563,11 @@ export function setPiece(state: GameState, pieceId: PieceId): boolean {
   state.unlockedPieces = unlocked;
   if (!unlocked.includes(pieceId)) return false;
   state.piece = pieceId;
+  ensureFirstStepsProgress(state).exploredMusic = true;
   return true;
 }
 
-export function cyclePiece(state: GameState, direction: 1 | -1): PieceId {
+export function cyclePiece(state: GameState, direction: 1 | -1, markExplored = true): PieceId {
   const unlocked = normalizeUnlockedPieces(state.unlockedPieces);
   state.unlockedPieces = unlocked;
   const currentIdx = unlocked.indexOf(state.piece);
@@ -547,7 +576,28 @@ export function cyclePiece(state: GameState, direction: 1 | -1): PieceId {
   const nextIdx = ((safeIdx + step) % unlocked.length + unlocked.length) % unlocked.length;
   const nextPiece = unlocked[nextIdx] ?? 'morning_prelude';
   state.piece = nextPiece;
+  if (markExplored) {
+    ensureFirstStepsProgress(state).exploredMusic = true;
+  }
   return nextPiece;
+}
+
+export function completeIntro(state: GameState): void {
+  state.introCompleted = true;
+}
+
+export function reopenIntro(state: GameState): void {
+  state.introCompleted = false;
+}
+
+export function dismissFirstSteps(state: GameState): void {
+  state.firstStepsDismissed = true;
+}
+
+export function areFirstStepsComplete(state: GameState): boolean {
+  const progress = state.firstStepsProgress;
+  if (!progress || typeof progress !== 'object') return false;
+  return Boolean(progress.hiredCello && progress.tunedTempo && progress.exploredMusic);
 }
 
 export function setAutoSuite(state: GameState, on: boolean): void {
@@ -1057,6 +1107,14 @@ export function premiere(state: GameState): PremiereResult | null {
   state.autoSuite = typeof state.autoSuite === 'boolean' ? state.autoSuite : true;
   state.metronomeClickMuted =
     typeof state.metronomeClickMuted === 'boolean' ? state.metronomeClickMuted : false;
+  state.introCompleted = true;
+  state.firstStepsDismissed = true;
+  const progress = ensureFirstStepsProgress(state);
+  state.firstStepsProgress = {
+    hiredCello: Boolean(progress.hiredCello),
+    tunedTempo: Boolean(progress.tunedTempo),
+    exploredMusic: Boolean(progress.exploredMusic),
+  };
 
   return {
     acclaimGained,
@@ -1098,11 +1156,23 @@ export function serializeState(state: GameState, nowMs = Date.now()): string {
   const autoSuite = typeof state.autoSuite === 'boolean' ? state.autoSuite : true;
   const metronomeClickMuted =
     typeof state.metronomeClickMuted === 'boolean' ? state.metronomeClickMuted : false;
+  const rawProgress =
+    state.firstStepsProgress && typeof state.firstStepsProgress === 'object'
+      ? state.firstStepsProgress
+      : null;
+  const firstStepsProgress: FirstStepsProgress = {
+    hiredCello: Boolean(rawProgress?.hiredCello),
+    tunedTempo: Boolean(rawProgress?.tunedTempo),
+    exploredMusic: Boolean(rawProgress?.exploredMusic),
+  };
   const snapshot: GameState = {
     ...deserializeState(null, safeNow),
     ...state,
     schemaVersion: 1,
     lastSavedAt: safeNow,
+    introCompleted: Boolean(state.introCompleted),
+    firstStepsDismissed: Boolean(state.firstStepsDismissed),
+    firstStepsProgress,
     form,
     unlockedForms,
     articulation,
@@ -1201,6 +1271,40 @@ export function deserializeState(raw: string | null, nowMs = Date.now()): GameSt
       ? obj.lastSavedAt
       : defaults.lastSavedAt;
 
+  const voices = normalizeVoices(obj.voices);
+  const upgrades = normalizeUpgrades(obj.upgrades);
+  const totalResonance = finiteNonNegative(obj.totalResonance, 0);
+  const hasLegacyProgress =
+    totalResonance > 0 || premieres > 0 || voices.cello > 0 || voices.violin > 0;
+  const introCompleted =
+    typeof obj.introCompleted === 'boolean' ? obj.introCompleted : hasLegacyProgress;
+  const firstStepsDismissed =
+    typeof obj.firstStepsDismissed === 'boolean'
+      ? obj.firstStepsDismissed
+      : hasLegacyProgress;
+  const rawProgress =
+    obj.firstStepsProgress &&
+    typeof obj.firstStepsProgress === 'object' &&
+    !Array.isArray(obj.firstStepsProgress)
+      ? (obj.firstStepsProgress as Record<string, unknown>)
+      : null;
+  const firstStepsProgress: FirstStepsProgress = {
+    hiredCello:
+      typeof rawProgress?.hiredCello === 'boolean'
+        ? rawProgress.hiredCello
+        : voices.cello > 0,
+    tunedTempo:
+      typeof rawProgress?.tunedTempo === 'boolean'
+        ? rawProgress.tunedTempo
+        : bpm !== DEFAULT_BPM,
+    exploredMusic:
+      typeof rawProgress?.exploredMusic === 'boolean'
+        ? rawProgress.exploredMusic
+        : mode !== 'c_major' ||
+          piece !== 'morning_prelude' ||
+          unlockedPieces.length > STARTER_PIECES.length,
+  };
+
   return {
     schemaVersion: 1,
     lastSavedAt,
@@ -1219,10 +1323,13 @@ export function deserializeState(raw: string | null, nowMs = Date.now()): GameSt
       0,
       MAX_AD_BOOST_SEC
     ),
+    introCompleted,
+    firstStepsDismissed,
+    firstStepsProgress,
     mastery: clamp(finiteNonNegative(obj.mastery, 0), 0, 100),
     resonance: finiteNonNegative(obj.resonance, 0),
     runResonance: finiteNonNegative(obj.runResonance, 0),
-    totalResonance: finiteNonNegative(obj.totalResonance, 0),
+    totalResonance,
     acclaim: finiteNonNegative(obj.acclaim, 0),
     eraIndex,
     premieres,
@@ -1242,8 +1349,8 @@ export function deserializeState(raw: string | null, nowMs = Date.now()): GameSt
     unlockedPieces,
     autoSuite,
     metronomeClickMuted,
-    voices: normalizeVoices(obj.voices),
-    upgrades: normalizeUpgrades(obj.upgrades),
+    voices,
+    upgrades,
   };
 }
 

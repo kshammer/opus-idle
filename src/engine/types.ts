@@ -42,6 +42,12 @@ export type UpgradeId =
 
 export type ThemeMode = 'ivory' | 'concert';
 
+export interface FirstStepsProgress {
+  hiredCello: boolean;
+  tunedTempo: boolean;
+  exploredMusic: boolean;
+}
+
 export interface VoiceDef {
   id: VoiceId;
   name: string;
@@ -205,6 +211,9 @@ export interface GameState {
   hapticsEnabled: boolean;
   patronUnlocked: boolean;
   adBoostRemainingSec: number;
+  introCompleted: boolean;
+  firstStepsDismissed: boolean;
+  firstStepsProgress: FirstStepsProgress;
   mastery: number;
   resonance: number;
   runResonance: number;

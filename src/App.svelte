@@ -4,8 +4,10 @@
   import { createOrchestraSynth } from './audio/synth';
   import BeatGrid from './components/BeatGrid.svelte';
   import EnsembleTab from './components/EnsembleTab.svelte';
+  import FirstStepsBanner from './components/FirstStepsBanner.svelte';
   import FormulaBar from './components/FormulaBar.svelte';
   import HallTab from './components/HallTab.svelte';
+  import IntroModal from './components/IntroModal.svelte';
   import NowPlayingBar from './components/NowPlayingBar.svelte';
   import OfflineModal from './components/OfflineModal.svelte';
   import PatronTab from './components/PatronTab.svelte';
@@ -16,12 +18,15 @@
     buyUpgrade,
     buyVoice,
     claimEtude,
+    completeIntro,
     computeMetrics,
     createInitialState,
     cyclePiece,
+    dismissFirstSteps,
     formatNumber,
     grantRewardedBoost,
     premiere,
+    reopenIntro,
     setActiveMotif,
     setArticulation,
     setAutoSuite,
@@ -144,7 +149,7 @@
               gameState.autoSuite &&
               gameState.unlockedPieces.length > 1
             ) {
-              cyclePiece(gameState, 1);
+              cyclePiece(gameState, 1, false);
               persistNow();
             }
             currentMeasure = nextMeasure;
@@ -428,6 +433,36 @@
     persistNow();
   }
 
+  async function handleSelectIntroAudio(enabled: boolean): Promise<void> {
+    gameState.soundEnabled = enabled;
+    await synth.setEnabled(enabled);
+    if (enabled) {
+      synth.playEtudeCadence(gameState.mode, gameState.hall);
+    }
+    void tapHaptic(gameState.hapticsEnabled);
+    persistNow();
+  }
+
+  function handleCompleteIntro(): void {
+    completeIntro(gameState);
+    activeTab = 'ensemble';
+    void tapHaptic(gameState.hapticsEnabled);
+    persistNow();
+  }
+
+  function handleDismissFirstSteps(): void {
+    dismissFirstSteps(gameState);
+    void tapHaptic(gameState.hapticsEnabled);
+    persistNow();
+  }
+
+  function handleReplayIntro(): void {
+    repertoireOpen = false;
+    reopenIntro(gameState);
+    void tapHaptic(gameState.hapticsEnabled);
+    persistNow();
+  }
+
   async function handleWatchBoost(): Promise<void> {
     const res = await monetization.watchRewardedBoost();
     if (res.granted) {
@@ -539,6 +574,16 @@
 
     <FormulaBar {metrics} />
 
+    {#if loaded && gameState.introCompleted && !gameState.firstStepsDismissed}
+      <FirstStepsBanner
+        {gameState}
+        {metrics}
+        onEnsembleTab={activeTab === 'ensemble'}
+        onHireCello={() => handleBuyVoice('cello')}
+        onDismiss={handleDismissFirstSteps}
+      />
+    {/if}
+
     {#if activeTab === 'ensemble'}
       <EnsembleTab
         {gameState}
@@ -582,6 +627,7 @@
         onToggleHaptics={handleToggleHaptics}
         onToggleNotifications={handleToggleNotifications}
         onSetTheme={handleSetTheme}
+        onReplayIntro={handleReplayIntro}
         onSetTimeScale={(s) => (timeScale = s)}
         onSimulateOfflineTest={handleSimulateOfflineTest}
         onResetSave={handleResetSave}
@@ -637,6 +683,14 @@
       <span>Patron</span>
     </button>
   </nav>
+
+  {#if loaded && !gameState.introCompleted && !offlineSummary && !premiereResult && !repertoireOpen}
+    <IntroModal
+      {gameState}
+      onSelectAudio={handleSelectIntroAudio}
+      onComplete={handleCompleteIntro}
+    />
+  {/if}
 
   {#if offlineSummary}
     <OfflineModal

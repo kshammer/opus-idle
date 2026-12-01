@@ -5,6 +5,7 @@ import {
   BASE_OFFLINE_CAP_SEC,
   CHAIRS,
   CHAIR_ORDER,
+  DEFAULT_BPM,
   ERAS,
   ETUDES,
   ETUDE_ORDER,
@@ -32,15 +33,18 @@ import {
   getVoiceChair,
 } from './data';
 import {
+  areFirstStepsComplete,
   buyUpgrade,
   buyVoice,
   canClaimEtude,
   canPremiere,
   claimEtude,
+  completeIntro,
   computeMetrics,
   createInitialState,
   cyclePiece,
   deserializeState,
+  dismissFirstSteps,
   formatDuration,
   formatNumber,
   getEraDef,
@@ -56,6 +60,7 @@ import {
   normalizeUnlockedHalls,
   normalizeUnlockedPieces,
   premiere,
+  reopenIntro,
   serializeState,
   setActiveMotif,
   setArticulation,
@@ -1776,5 +1781,155 @@ describe('Opus Simulation Engine', () => {
     expect(roundTrip.metronomeClickMuted).toBe(true);
 
     expect(normalizeUnlockedPieces('not-an-array')).toEqual([...STARTER_PIECES]);
+  });
+
+  it('tracks onboarding intro & first rehearsal checklist actions, premiere preservation, and legacy migration', () => {
+    const state = createInitialState();
+    expect(state.resonance).toBe(0);
+    expect(state.voices.metronome).toBe(1);
+    expect(state.introCompleted).toBe(false);
+    expect(state.firstStepsDismissed).toBe(false);
+    expect(state.firstStepsProgress).toEqual({
+      hiredCello: false,
+      tunedTempo: false,
+      exploredMusic: false,
+    });
+    expect(areFirstStepsComplete(state)).toBe(false);
+
+    // Purchasing metronome or failing to buy cello does not satisfy hiredCello
+    expect(buyVoice(state, 'cello')).toBe(false);
+    expect(state.firstStepsProgress.hiredCello).toBe(false);
+    state.resonance = getVoiceCost(state, 'metronome');
+    expect(buyVoice(state, 'metronome')).toBe(true);
+    expect(state.firstStepsProgress.hiredCello).toBe(false);
+
+    // Hiring Chamber Cello satisfies step 1
+    state.resonance = getVoiceCost(state, 'cello');
+    expect(buyVoice(state, 'cello')).toBe(true);
+    expect(state.firstStepsProgress.hiredCello).toBe(true);
+    expect(areFirstStepsComplete(state)).toBe(false);
+
+    // Non-finite or unchanged default tempo does not satisfy tunedTempo
+    setTempo(state, NaN);
+    setTempo(state, DEFAULT_BPM);
+    expect(state.firstStepsProgress.tunedTempo).toBe(false);
+    setTempo(state, 92);
+    expect(state.firstStepsProgress.tunedTempo).toBe(true);
+    expect(areFirstStepsComplete(state)).toBe(false);
+
+    // Mode change satisfies exploredMusic and completes all 3 steps
+    setMode(state, 'd_dorian');
+    expect(state.firstStepsProgress.exploredMusic).toBe(true);
+    expect(areFirstStepsComplete(state)).toBe(true);
+
+    // cyclePiece (default markExplored = true), setPiece, and unlockPiece satisfy exploredMusic,
+    // while background Auto-Suite cyclePiece(state, 1, false) cycles without marking exploredMusic
+    const pieceStateA = createInitialState();
+    expect(cyclePiece(pieceStateA, 1, false)).toBe('nocturne_velvet');
+    expect(pieceStateA.piece).toBe('nocturne_velvet');
+    expect(pieceStateA.firstStepsProgress.exploredMusic).toBe(false);
+    expect(cyclePiece(pieceStateA, 1)).toBe('gymnopedie_drift');
+    expect(pieceStateA.firstStepsProgress.exploredMusic).toBe(true);
+
+    const pieceStateB = createInitialState();
+    expect(setPiece(pieceStateB, 'nocturne_velvet')).toBe(true);
+    expect(pieceStateB.firstStepsProgress.exploredMusic).toBe(true);
+
+    const pieceStateC = createInitialState();
+    pieceStateC.resonance = PIECES.brandenburg_dialogue.unlockCost;
+    expect(unlockPiece(pieceStateC, 'brandenburg_dialogue')).toBe(true);
+    expect(pieceStateC.firstStepsProgress.exploredMusic).toBe(true);
+
+    // completeIntro, reopenIntro, and dismissFirstSteps preserve game progress
+    completeIntro(state);
+    expect(state.introCompleted).toBe(true);
+    dismissFirstSteps(state);
+    expect(state.firstStepsDismissed).toBe(true);
+    reopenIntro(state);
+    expect(state.introCompleted).toBe(false);
+    expect(state.firstStepsDismissed).toBe(true);
+    expect(state.voices.cello).toBe(1);
+    expect(state.firstStepsProgress).toEqual({
+      hiredCello: true,
+      tunedTempo: true,
+      exploredMusic: true,
+    });
+
+    // Premiere preserves completed onboarding flags and firstStepsProgress, and permanently dismisses onboarding
+    completeIntro(state);
+    state.mastery = 100;
+    const premResult = premiere(state);
+    expect(premResult).not.toBeNull();
+    expect(state.introCompleted).toBe(true);
+    expect(state.firstStepsDismissed).toBe(true);
+    expect(state.firstStepsProgress).toEqual({
+      hiredCello: true,
+      tunedTempo: true,
+      exploredMusic: true,
+    });
+
+    const unDismissedState = createInitialState();
+    unDismissedState.introCompleted = false;
+    unDismissedState.firstStepsDismissed = false;
+    unDismissedState.mastery = 100;
+    expect(premiere(unDismissedState)).not.toBeNull();
+    expect(unDismissedState.introCompleted).toBe(true);
+    expect(unDismissedState.firstStepsDismissed).toBe(true);
+
+    // Legacy v1 save WITH progress defaults introCompleted & firstStepsDismissed to true
+    const legacyWithProgress = deserializeState(
+      JSON.stringify({
+        schemaVersion: 1,
+        lastSavedAt: 12345,
+        totalResonance: 500,
+      }),
+      20000
+    );
+    expect(legacyWithProgress.introCompleted).toBe(true);
+    expect(legacyWithProgress.firstStepsDismissed).toBe(true);
+
+    const legacyWithCello = deserializeState(
+      JSON.stringify({
+        schemaVersion: 1,
+        lastSavedAt: 12345,
+        voices: { metronome: 1, cello: 2 },
+        bpm: 96,
+        mode: 'd_dorian',
+      }),
+      20000
+    );
+    expect(legacyWithCello.introCompleted).toBe(true);
+    expect(legacyWithCello.firstStepsDismissed).toBe(true);
+    expect(legacyWithCello.firstStepsProgress).toEqual({
+      hiredCello: true,
+      tunedTempo: true,
+      exploredMusic: true,
+    });
+
+    // Brand-new empty legacy save defaults introCompleted & firstStepsDismissed to false
+    const emptyLegacy = deserializeState(
+      JSON.stringify({
+        schemaVersion: 1,
+        lastSavedAt: 12345,
+      }),
+      20000
+    );
+    expect(emptyLegacy.introCompleted).toBe(false);
+    expect(emptyLegacy.firstStepsDismissed).toBe(false);
+    expect(emptyLegacy.firstStepsProgress).toEqual({
+      hiredCello: false,
+      tunedTempo: false,
+      exploredMusic: false,
+    });
+
+    // Round-trip serialization preserves onboarding flags
+    const roundTripOnboarding = deserializeState(serializeState(state, 30000), 30000);
+    expect(roundTripOnboarding.introCompleted).toBe(true);
+    expect(roundTripOnboarding.firstStepsDismissed).toBe(true);
+    expect(roundTripOnboarding.firstStepsProgress).toEqual({
+      hiredCello: true,
+      tunedTempo: true,
+      exploredMusic: true,
+    });
   });
 });

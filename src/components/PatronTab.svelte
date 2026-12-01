@@ -16,6 +16,7 @@
     onToggleHaptics: () => void;
     onToggleNotifications: () => void;
     onSetTheme: (theme: ThemeMode) => void;
+    onReplayIntro: () => void;
     onSetTimeScale: (scale: number) => void;
     onSimulateOfflineTest: () => void;
     onResetSave: () => void;
@@ -33,6 +34,7 @@
     onToggleHaptics,
     onToggleNotifications,
     onSetTheme,
+    onReplayIntro,
     onSetTimeScale,
     onSimulateOfflineTest,
     onResetSave,
@@ -191,6 +193,16 @@
             Dark Hall
           </button>
         </div>
+      </div>
+
+      <div class="pref-row">
+        <div>
+          <div class="pref-name">Welcome Intro</div>
+          <div class="muted-text pref-desc">Review the 3-slide orchestra guide</div>
+        </div>
+        <button type="button" class="btn btn-sm" onclick={onReplayIntro}>
+          Replay
+        </button>
       </div>
     </div>
   </section>
