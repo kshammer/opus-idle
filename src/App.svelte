@@ -19,6 +19,7 @@
     grantRewardedBoost,
     premiere,
     setActiveMotif,
+    setArticulation,
     setForm,
     setHall,
     setMode,
@@ -26,12 +27,14 @@
     simulateOffline,
     tick,
     toggleChair,
+    unlockArticulation,
     unlockChair,
     unlockForm,
     unlockHall,
     unlockPatronPass,
   } from './engine/sim';
   import type {
+    ArticulationId,
     ChairId,
     EtudeId,
     FormId,
@@ -258,6 +261,20 @@
     }
   }
 
+  function handleUnlockArticulation(articulationId: ArticulationId): void {
+    if (unlockArticulation(gameState, articulationId)) {
+      void successHaptic(gameState.hapticsEnabled);
+      persistNow();
+    }
+  }
+
+  function handleSelectArticulation(articulationId: ArticulationId): void {
+    if (setArticulation(gameState, articulationId)) {
+      void tapHaptic(gameState.hapticsEnabled);
+      persistNow();
+    }
+  }
+
   function handleUnlockChair(chairId: ChairId): void {
     if (unlockChair(gameState, chairId)) {
       void successHaptic(gameState.hapticsEnabled);
@@ -461,6 +478,8 @@
         onSetMode={handleSetMode}
         onUnlockForm={handleUnlockForm}
         onSelectForm={handleSelectForm}
+        onUnlockArticulation={handleUnlockArticulation}
+        onSelectArticulation={handleSelectArticulation}
         onUnlockChair={handleUnlockChair}
         onToggleChair={handleToggleChair}
       />
@@ -531,6 +550,7 @@
       {#if metrics.canPremiere || metrics.claimableEtudes.length > 0}
         <span
           class="nav-dot"
+          role="img"
           aria-label={metrics.canPremiere ? 'Premiere Ready' : 'Etude Ready'}
         ></span>
       {/if}

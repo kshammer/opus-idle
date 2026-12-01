@@ -1,5 +1,6 @@
 <script lang="ts">
   import {
+    ARTICULATIONS,
     FORMS,
     HALLS,
     MODES,
@@ -24,6 +25,7 @@
 
   let modeDef = $derived(MODES[gameState.mode] ?? MODES.c_major);
   let formDef = $derived(FORMS[gameState.form] ?? FORMS.strophic);
+  let articulationDef = $derived(ARTICULATIONS[metrics.articulationId] ?? ARTICULATIONS.arco);
   let hallDef = $derived(HALLS[gameState.hall] ?? HALLS.cedar_salon);
   let barNumber = $derived((currentMeasure % 4) + 1);
 </script>
@@ -33,7 +35,7 @@
     <div class="beat-title-group">
       <span class="serif beat-era">{metrics.era.name}</span>
       <span class="muted-text beat-meta tabular">
-        {modeDef.name} · {formDef.shortName} · {hallDef.shortName} · {gameState.bpm} BPM{#if metrics.activeMotif} · {MOTIFS[metrics.activeMotif].shortName}{/if}
+        {modeDef.name} · {formDef.shortName} · {hallDef.shortName} · {gameState.bpm} BPM{#if metrics.activeMotif} · {MOTIFS[metrics.activeMotif].shortName}{/if}{#if metrics.articulationId !== 'arco'} · {articulationDef.shortName}{/if}
       </span>
     </div>
     <span class="badge tabular" aria-label="Current measure and step">
@@ -97,6 +99,10 @@
     justify-content: space-between;
     gap: 8px;
     margin-bottom: 9px;
+  }
+
+  .beat-header .badge {
+    flex-shrink: 0;
   }
 
   .beat-title-group {

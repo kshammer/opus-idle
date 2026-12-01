@@ -1,4 +1,6 @@
 import type {
+  ArticulationDef,
+  ArticulationId,
   ChairDef,
   ChairId,
   EraDef,
@@ -388,6 +390,56 @@ export function getFormVoiceSteps(
       return fallback;
   }
 }
+
+export const ARTICULATION_ORDER: readonly ArticulationId[] = ['arco', 'pizzicato', 'con_sordino'];
+
+export const ARTICULATIONS: Record<ArticulationId, ArticulationDef> = {
+  arco: {
+    id: 'arco',
+    name: 'Arco',
+    shortName: 'Arco',
+    tag: 'Bowed',
+    summary: 'Bowed concert baseline · full Grounding & Harmony',
+    unlockCost: 0,
+    harmonyMult: 1.0,
+    harmonyCapBonus: 0,
+    polyrhythmCanonMult: 1.0,
+    celloGroundingMult: 1.0,
+    brassWeightMult: 1.0,
+    masteryMult: 1.0,
+    tempoThresholdOffset: 0,
+  },
+  pizzicato: {
+    id: 'pizzicato',
+    name: 'Pizzicato',
+    shortName: 'Pizz.',
+    tag: 'Plucked',
+    summary: '+8 BPM limit · +15% Poly/Canon · −15% Cello Grounding · −5% Harmony',
+    unlockCost: 950,
+    harmonyMult: 0.95,
+    harmonyCapBonus: 0,
+    polyrhythmCanonMult: 1.15,
+    celloGroundingMult: 0.85,
+    brassWeightMult: 1.0,
+    masteryMult: 1.0,
+    tempoThresholdOffset: 8,
+  },
+  con_sordino: {
+    id: 'con_sordino',
+    name: 'Con Sordino',
+    shortName: 'Sordino',
+    tag: 'Muted',
+    summary: '−20% Brass Weight · +18% Mastery · +6% Harmony · +0.25 Cap · −6 BPM',
+    unlockCost: 3_400,
+    harmonyMult: 1.06,
+    harmonyCapBonus: 0.25,
+    polyrhythmCanonMult: 1.0,
+    celloGroundingMult: 1.0,
+    brassWeightMult: 0.8,
+    masteryMult: 1.18,
+    tempoThresholdOffset: -6,
+  },
+};
 
 export const HALL_ORDER: readonly HallId[] = ['cedar_salon', 'vienna_hall', 'stone_vault'];
 

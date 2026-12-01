@@ -1,5 +1,7 @@
 <script lang="ts">
   import {
+    ARTICULATIONS,
+    ARTICULATION_ORDER,
     FORMS,
     FORM_ORDER,
     MAX_BPM,
@@ -11,7 +13,15 @@
     getVoiceChair,
   } from '../engine/data';
   import { formatNumber, getVoiceCost } from '../engine/sim';
-  import type { ChairId, FormId, GameState, Metrics, ModeId, VoiceId } from '../engine/types';
+  import type {
+    ArticulationId,
+    ChairId,
+    FormId,
+    GameState,
+    Metrics,
+    ModeId,
+    VoiceId,
+  } from '../engine/types';
 
   interface Props {
     gameState: GameState;
@@ -21,6 +31,8 @@
     onSetMode: (modeId: ModeId) => void;
     onUnlockForm: (formId: FormId) => void;
     onSelectForm: (formId: FormId) => void;
+    onUnlockArticulation: (articulationId: ArticulationId) => void;
+    onSelectArticulation: (articulationId: ArticulationId) => void;
     onUnlockChair: (chairId: ChairId) => void;
     onToggleChair: (chairId: ChairId) => void;
   }
@@ -33,11 +45,14 @@
     onSetMode,
     onUnlockForm,
     onSelectForm,
+    onUnlockArticulation,
+    onSelectArticulation,
     onUnlockChair,
     onToggleChair,
   }: Props = $props();
 
   let formDef = $derived(FORMS[metrics.formId] ?? FORMS.strophic);
+  let articulationDef = $derived(ARTICULATIONS[metrics.articulationId] ?? ARTICULATIONS.arco);
   let stringsSynergyActive = $derived(gameState.voices.cello >= 1 && gameState.voices.violin >= 1);
   let tempoOptimal = $derived(gameState.bpm <= metrics.optimalBpm);
 </script>
@@ -144,6 +159,42 @@
         {/each}
       </div>
     </div>
+
+    <div class="articulation-block">
+      <span class="modes-label">Articulation</span>
+      <div class="articulation-grid" role="group" aria-label="Articulation">
+        {#each ARTICULATION_ORDER as artId (artId)}
+          {@const art = ARTICULATIONS[artId]}
+          {@const unlocked = gameState.unlockedArticulations.includes(artId)}
+          {@const selected = gameState.articulation === artId}
+          {@const affordable = !unlocked && gameState.resonance >= art.unlockCost}
+          <button
+            type="button"
+            aria-pressed={unlocked ? selected : undefined}
+            class="articulation-pill"
+            class:selected
+            class:locked={!unlocked}
+            class:unlockable={affordable}
+            disabled={!unlocked && !affordable}
+            onclick={() => (unlocked ? onSelectArticulation(artId) : onUnlockArticulation(artId))}
+          >
+            <span class="articulation-name">{art.name}</span>
+            {#if selected}
+              <span class="articulation-meta active">Active</span>
+            {:else if unlocked}
+              <span class="articulation-meta">{art.tag}</span>
+            {:else}
+              <span class="articulation-meta tabular" class:affordable>
+                {formatNumber(art.unlockCost)} Res
+              </span>
+            {/if}
+          </button>
+        {/each}
+      </div>
+      <span class="articulation-caption muted-text tabular">
+        {articulationDef.name} · {articulationDef.summary}
+      </span>
+    </div>
   </section>
 
   <h2 class="section-label">Orchestra Voices</h2>
@@ -194,7 +245,12 @@
                 {/if}
                 {#if voiceId === 'cello'}
                   <span class="badge slate tabular">
-                    +{(def.groundingWeight * formDef.celloGroundingMult * celloChairMult).toFixed(1)} Grounding
+                    +{(
+                      def.groundingWeight *
+                      formDef.celloGroundingMult *
+                      celloChairMult *
+                      articulationDef.celloGroundingMult
+                    ).toFixed(1)} Grounding
                   </span>
                 {/if}
               {:else if voiceId === 'horn'}
@@ -432,6 +488,70 @@
     font-size: 0.7rem;
     line-height: 1.3;
     color: var(--muted);
+  }
+
+  .articulation-block {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 12px;
+  }
+
+  .articulation-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 7px;
+  }
+
+  .articulation-pill {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 2px;
+    padding: 7px 9px;
+    min-height: 46px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background-color: var(--card-subtle);
+    text-align: left;
+  }
+
+  .articulation-pill.selected {
+    border-color: var(--accent);
+    background-color: var(--accent-soft);
+  }
+
+  .articulation-pill.unlockable {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--border) 45%);
+  }
+
+  .articulation-pill.locked:not(.unlockable) {
+    opacity: 0.62;
+  }
+
+  .articulation-name {
+    font-size: 0.8rem;
+    font-weight: 700;
+    line-height: 1.2;
+    color: var(--ink);
+  }
+
+  .articulation-meta {
+    font-size: 0.66rem;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--muted);
+  }
+
+  .articulation-meta.active,
+  .articulation-meta.affordable {
+    color: var(--accent);
+  }
+
+  .articulation-caption {
+    font-size: 0.72rem;
+    line-height: 1.3;
   }
 
   .voice-list {

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ARTICULATIONS,
+  ARTICULATION_ORDER,
   BASE_OFFLINE_CAP_SEC,
   CHAIRS,
   CHAIR_ORDER,
@@ -16,6 +18,7 @@ import {
   MAX_BPM,
   MIN_BPM,
   MODES,
+  MODE_ORDER,
   MOTIFS,
   MOTIF_ORDER,
   REWARDED_BOOST_CHUNK_SEC,
@@ -42,12 +45,14 @@ import {
   normalizeActiveChairs,
   normalizeActiveMotif,
   normalizeCompletedEtudes,
+  normalizeUnlockedArticulations,
   normalizeUnlockedChairs,
   normalizeUnlockedForms,
   normalizeUnlockedHalls,
   premiere,
   serializeState,
   setActiveMotif,
+  setArticulation,
   setForm,
   setHall,
   setMode,
@@ -55,6 +60,7 @@ import {
   simulateOffline,
   tick,
   toggleChair,
+  unlockArticulation,
   unlockChair,
   unlockForm,
   unlockHall,
@@ -72,6 +78,8 @@ describe('Opus Simulation Engine', () => {
     expect(state.mode).toBe('c_major');
     expect(state.form).toBe('strophic');
     expect(state.unlockedForms).toEqual(['strophic']);
+    expect(state.articulation).toBe('arco');
+    expect(state.unlockedArticulations).toEqual(['arco']);
     expect(state.hall).toBe('cedar_salon');
     expect(state.unlockedHalls).toEqual(['cedar_salon']);
     expect(state.unlockedChairs).toEqual([]);
@@ -83,6 +91,7 @@ describe('Opus Simulation Engine', () => {
 
     const metrics = computeMetrics(state);
     expect(metrics.formId).toBe('strophic');
+    expect(metrics.articulationId).toBe('arco');
     expect(metrics.canonActive).toBe(false);
     expect(metrics.hallId).toBe('cedar_salon');
     expect(metrics.activeChairs).toEqual([]);
@@ -1334,5 +1343,255 @@ describe('Opus Simulation Engine', () => {
     expect(normalizeActiveMotif('baroque_trill', ['allegro_precision'])).toBe('baroque_trill');
     expect(normalizeActiveMotif('baroque_trill', ['chamber_balance'])).toBeNull();
     expect(normalizeActiveMotif(123, ['chamber_balance'])).toBeNull();
+  });
+
+  it('unlocks and switches Expressive Articulations with cost, ownership, and fallback guards', () => {
+    expect(ARTICULATION_ORDER).toEqual(['arco', 'pizzicato', 'con_sordino']);
+    const state = createInitialState();
+
+    // Cannot select locked articulation or re-unlock Arco
+    expect(setArticulation(state, 'pizzicato')).toBe(false);
+    expect(state.articulation).toBe('arco');
+    expect(unlockArticulation(state, 'arco')).toBe(false);
+
+    // Insufficient and non-finite resonance guards
+    state.resonance = ARTICULATIONS.pizzicato.unlockCost - 1;
+    expect(unlockArticulation(state, 'pizzicato')).toBe(false);
+    expect(state.unlockedArticulations).toEqual(['arco']);
+    state.resonance = Infinity;
+    expect(unlockArticulation(state, 'pizzicato')).toBe(false);
+
+    // Unlocking deducts cost, appends to unlockedArticulations, and auto-selects
+    state.resonance = ARTICULATIONS.pizzicato.unlockCost + 200;
+    expect(unlockArticulation(state, 'pizzicato')).toBe(true);
+    expect(state.resonance).toBe(200);
+    expect(state.unlockedArticulations).toEqual(['arco', 'pizzicato']);
+    expect(state.articulation).toBe('pizzicato');
+
+    // Re-unlocking does not charge again
+    state.resonance = 5000;
+    expect(unlockArticulation(state, 'pizzicato')).toBe(false);
+    expect(state.resonance).toBe(5000);
+
+    // Switching between unlocked articulations works; invalid IDs rejected
+    expect(setArticulation(state, 'arco')).toBe(true);
+    expect(state.articulation).toBe('arco');
+    expect(setArticulation(state, 'pizzicato')).toBe(true);
+    expect(state.articulation).toBe('pizzicato');
+    // @ts-expect-error verifying runtime resilience against invalid articulation id
+    expect(setArticulation(state, 'col_legno')).toBe(false);
+    // @ts-expect-error verifying runtime resilience against invalid articulation id
+    expect(unlockArticulation(state, 'col_legno')).toBe(false);
+
+    // Locked articulation forced on state falls back to arco in computeMetrics
+    state.articulation = 'con_sordino';
+    expect(computeMetrics(state).articulationId).toBe('arco');
+  });
+
+  it('models Pizzicato and Con Sordino exact math, Clarity hints, and Premiere persistence', () => {
+    // 1. Pizzicato: +8 BPM, +15% Poly/Canon, -15% Cello Grounding, -5% Harmony
+    const pizzBase = createInitialState();
+    pizzBase.mode = 'd_dorian';
+    pizzBase.voices.cello = 2; // raw cello grounding 4.4
+    pizzBase.voices.violin = 1;
+    pizzBase.voices.flute = 1;
+    pizzBase.resonance = 100_000;
+    unlockForm(pizzBase, 'canon');
+
+    const arcoMetrics = computeMetrics(pizzBase);
+    expect(arcoMetrics.articulationId).toBe('arco');
+    expect(arcoMetrics.optimalBpm).toBe(88); // 92 - 4 (Canon)
+    expect(arcoMetrics.groundingWeight).toBeCloseTo(0.3 + 4.4 + 1.1 + 0.9, 6);
+
+    const pizzState = structuredClone(pizzBase);
+    expect(unlockArticulation(pizzState, 'pizzicato')).toBe(true);
+    const pizzMetrics = computeMetrics(pizzState);
+    expect(pizzMetrics.articulationId).toBe('pizzicato');
+    expect(pizzMetrics.optimalBpm).toBe(96); // 88 + 8
+    expect(pizzMetrics.groundingWeight).toBeCloseTo(0.3 + 4.4 * 0.85 + 1.1 + 0.9, 6);
+
+    // Verify exact Poly/Canon +15% and Harmony * 0.95 math in Pizzicato
+    // In D Dorian + Canon (level 1 each for cello=2, violin=1, flute=1):
+    // diversityBonus = 3 * 0.14 = 0.42
+    // stringsSynergy = (0.18 + 0.22 * 0.5) * 1 = 0.29
+    // balanceBonus = 0.25 * 0.5 = 0.125
+    // polyrhythmBonus = 0.38 * 1.25 * 1.15 = 0.54625
+    // canonBonus = 0.22 * 1.15 = 0.253
+    // rawHarmony = (1 + 0.42 + 0.29 + 0.125 + 0.54625 + 0.253) * 1.14 * 0.95
+    const expectedPizzHarmony =
+      (1 + 0.42 + 0.29 + 0.125 + 0.38 * 1.25 * 1.15 + 0.22 * 1.15) * 1.14 * 0.95;
+    expect(pizzMetrics.harmonyMult).toBeCloseTo(expectedPizzHarmony, 8);
+    expect(pizzMetrics.resPerSec).toBeCloseTo(
+      pizzMetrics.baseRate *
+        pizzMetrics.harmonyMult *
+        pizzMetrics.tempoMult *
+        pizzMetrics.clarity *
+        pizzMetrics.eraMult *
+        pizzMetrics.boostMult,
+      10
+    );
+
+    // Brass Mud Clarity hint mentions Pizzicato lowers Cello Grounding (-15%)
+    pizzState.voices.horn = 4; // brassWeight = 12 > grounding
+    const pizzMud = computeMetrics(pizzState);
+    expect(pizzMud.brassMud).toBeGreaterThan(0);
+    expect(pizzMud.clarityHint).toContain('Brass Mud');
+    expect(pizzMud.clarityHint).toContain('Pizzicato lowers Cello Grounding (−15%)');
+
+    // 2. Con Sordino: -20% Brass Weight, +18% Mastery, +6% Harmony, +0.25 Cap, -6 BPM
+    const sordBase = createInitialState();
+    sordBase.mode = 'd_dorian';
+    sordBase.voices.cello = 2;
+    sordBase.voices.violin = 1;
+    sordBase.voices.horn = 2; // raw brassWeight = 6.0
+    sordBase.resonance = 100_000;
+    const baseSord = computeMetrics(sordBase);
+    expect(baseSord.brassWeight).toBeCloseTo(6.0, 6);
+    expect(baseSord.optimalBpm).toBe(92);
+
+    const sordState = structuredClone(sordBase);
+    expect(unlockArticulation(sordState, 'con_sordino')).toBe(true);
+    const withSord = computeMetrics(sordState);
+    expect(withSord.articulationId).toBe('con_sordino');
+    expect(withSord.brassWeight).toBeCloseTo(6.0 * 0.8, 6);
+    expect(withSord.optimalBpm).toBe(86); // 92 - 6
+    expect(withSord.harmonyMult).toBeCloseTo(baseSord.harmonyMult * 1.06, 6);
+    // Clean clarity when horn brassWeight drops to 4.8 <= grounding (0.3 + 4.4 + 1.1 = 5.8)
+    expect(withSord.brassMud).toBe(0);
+    expect(withSord.clarity).toBe(1);
+    expect(withSord.resPerSec).toBeCloseTo(
+      withSord.baseRate *
+        withSord.harmonyMult *
+        withSord.tempoMult *
+        withSord.clarity *
+        withSord.eraMult *
+        withSord.boostMult,
+      10
+    );
+
+    // Con Sordino +18% Mastery at 100% clarity
+    const cleanSord = createInitialState();
+    cleanSord.resonance = 100_000;
+    const baseMastery = computeMetrics(cleanSord).masteryPerSec;
+    unlockArticulation(cleanSord, 'con_sordino');
+    expect(computeMetrics(cleanSord).masteryPerSec).toBeCloseTo(baseMastery * 1.18, 10);
+
+    // Con Sordino Tempo Fatigue hint includes Sordino -6 BPM
+    setTempo(cleanSord, 90);
+    const sordFatigue = computeMetrics(cleanSord);
+    expect(sordFatigue.tempoFatigue).toBeGreaterThan(0);
+    expect(sordFatigue.clarityHint).toContain('Tempo Fatigue');
+    expect(sordFatigue.clarityHint).toContain('Sordino -6 BPM');
+
+    // Con Sordino Harmony Cap expansion (+0.25 over 3.5 = 3.75)
+    const capTest = createInitialState();
+    capTest.mode = 'c_major';
+    capTest.voices.cello = 5;
+    capTest.voices.violin = 5;
+    capTest.voices.flute = 5;
+    capTest.voices.harp = 5;
+    capTest.upgrades.counterpoint = 8;
+    capTest.resonance = 100_000;
+    expect(computeMetrics(capTest).harmonyMult).toBeCloseTo(3.5, 6);
+    unlockArticulation(capTest, 'con_sordino');
+    expect(computeMetrics(capTest).harmonyMult).toBeCloseTo(3.75, 6);
+
+    // Premiere preserves unlockedArticulations and active articulation
+    capTest.mastery = 100;
+    const premRes = premiere(capTest);
+    expect(premRes).not.toBeNull();
+    expect(capTest.articulation).toBe('con_sordino');
+    expect(capTest.unlockedArticulations).toEqual(['arco', 'con_sordino']);
+  });
+
+  it('migrates legacy v1 saves without articulation fields and sanitizes dirty articulation JSON', () => {
+    const legacy = JSON.stringify({
+      schemaVersion: 1,
+      lastSavedAt: 12345,
+      resonance: 500,
+      mode: 'd_dorian',
+      form: 'canon',
+      unlockedForms: ['strophic', 'canon'],
+    });
+    const migrated = deserializeState(legacy, 20000);
+    expect(migrated.articulation).toBe('arco');
+    expect(migrated.unlockedArticulations).toEqual(['arco']);
+
+    const dirty = JSON.stringify({
+      articulation: 'con_sordino',
+      unlockedArticulations: ['bogus', 42, 'pizzicato', 'pizzicato'],
+    });
+    const sanitized = deserializeState(dirty, 20000);
+    expect(sanitized.unlockedArticulations).toEqual(['arco', 'pizzicato']);
+    expect(sanitized.articulation).toBe('arco');
+
+    const validOutOfOrder = JSON.stringify({
+      articulation: 'con_sordino',
+      unlockedArticulations: ['con_sordino', 'arco', 'con_sordino'],
+    });
+    const normalized = deserializeState(validOutOfOrder, 20000);
+    expect(normalized.unlockedArticulations).toEqual(['arco', 'con_sordino']);
+    expect(normalized.articulation).toBe('con_sordino');
+
+    const roundTrip = deserializeState(serializeState(normalized, 25000), 25000);
+    expect(roundTrip.unlockedArticulations).toEqual(['arco', 'con_sordino']);
+    expect(roundTrip.articulation).toBe('con_sordino');
+
+    expect(normalizeUnlockedArticulations('not-an-array')).toEqual(['arco']);
+  });
+
+  it('maintains finite positive math across all Mode x Form x Hall x Articulation combinations', () => {
+    for (const mode of MODE_ORDER) {
+      for (const form of FORM_ORDER) {
+        for (const hall of HALL_ORDER) {
+          for (const articulation of ARTICULATION_ORDER) {
+            const state = createInitialState();
+            state.mode = mode;
+            state.unlockedForms = [...FORM_ORDER];
+            state.form = form;
+            state.unlockedHalls = [...HALL_ORDER];
+            state.hall = hall;
+            state.unlockedArticulations = [...ARTICULATION_ORDER];
+            state.articulation = articulation;
+            state.voices = {
+              metronome: 2,
+              cello: 2,
+              violin: 2,
+              flute: 2,
+              horn: 1,
+              harp: 1,
+            };
+            state.unlockedChairs = [...CHAIR_ORDER];
+            state.activeChairs = [...CHAIR_ORDER];
+
+            const m = computeMetrics(state);
+            const numericFields = [
+              m.optimalBpm,
+              m.baseRate,
+              m.harmonyMult,
+              m.tempoMult,
+              m.clarity,
+              m.eraMult,
+              m.acclaimMult,
+              m.boostMult,
+              m.resPerSec,
+              m.masteryPerSec,
+              m.secondsToFullMastery,
+              m.brassWeight,
+              m.groundingWeight,
+              m.brassMud,
+              m.tempoFatigue,
+            ];
+            for (const val of numericFields) {
+              expect(Number.isFinite(val)).toBe(true);
+            }
+            expect(m.resPerSec).toBeGreaterThan(0);
+            expect(m.masteryPerSec).toBeGreaterThan(0);
+            expect(m.clarity).toBeGreaterThanOrEqual(0.4);
+            expect(m.clarity).toBeLessThanOrEqual(1.0);
+          }
+        }
+      }
+    }
   });
 });

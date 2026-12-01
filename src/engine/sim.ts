@@ -1,4 +1,6 @@
 import {
+  ARTICULATIONS,
+  ARTICULATION_ORDER,
   BASE_MASTERY_PER_SEC,
   BASE_OFFLINE_CAP_SEC,
   CHAIRS,
@@ -27,6 +29,7 @@ import {
   VOICE_ORDER,
 } from './data';
 import type {
+  ArticulationId,
   ChairId,
   EraDef,
   EtudeId,
@@ -152,6 +155,18 @@ export function normalizeUnlockedForms(raw: unknown): FormId[] {
   return FORM_ORDER.filter((id) => unlocked.has(id));
 }
 
+export function normalizeUnlockedArticulations(raw: unknown): ArticulationId[] {
+  const unlocked = new Set<ArticulationId>(['arco']);
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string' && ARTICULATION_ORDER.includes(item as ArticulationId)) {
+        unlocked.add(item as ArticulationId);
+      }
+    }
+  }
+  return ARTICULATION_ORDER.filter((id) => unlocked.has(id));
+}
+
 export function normalizeUnlockedChairs(raw: unknown): ChairId[] {
   const unlocked = new Set<ChairId>();
   if (Array.isArray(raw)) {
@@ -263,6 +278,8 @@ export function createInitialState(nowMs = Date.now()): GameState {
     mode: 'c_major',
     form: 'strophic',
     unlockedForms: ['strophic'],
+    articulation: 'arco',
+    unlockedArticulations: ['arco'],
     hall: 'cedar_salon',
     unlockedHalls: ['cedar_salon'],
     unlockedChairs: [],
@@ -379,6 +396,32 @@ export function setForm(state: GameState, formId: FormId): boolean {
   return true;
 }
 
+export function unlockArticulation(state: GameState, articulationId: ArticulationId): boolean {
+  const def = ARTICULATIONS[articulationId];
+  if (!def) return false;
+  const unlocked = normalizeUnlockedArticulations(state.unlockedArticulations);
+  state.unlockedArticulations = unlocked;
+  if (unlocked.includes(articulationId)) return false;
+
+  if (!Number.isFinite(state.resonance) || state.resonance < def.unlockCost) {
+    return false;
+  }
+
+  state.resonance -= def.unlockCost;
+  state.unlockedArticulations = normalizeUnlockedArticulations([...unlocked, articulationId]);
+  state.articulation = articulationId;
+  return true;
+}
+
+export function setArticulation(state: GameState, articulationId: ArticulationId): boolean {
+  if (!ARTICULATIONS[articulationId]) return false;
+  const unlocked = normalizeUnlockedArticulations(state.unlockedArticulations);
+  state.unlockedArticulations = unlocked;
+  if (!unlocked.includes(articulationId)) return false;
+  state.articulation = articulationId;
+  return true;
+}
+
 export function unlockChair(state: GameState, chairId: ChairId): boolean {
   const def = CHAIRS[chairId];
   if (!def) return false;
@@ -488,6 +531,14 @@ export function computeMetrics(state: GameState): Metrics {
       ? state.form
       : 'strophic';
   const form = FORMS[formId];
+  const unlockedArticulations = normalizeUnlockedArticulations(state.unlockedArticulations);
+  const articulationId: ArticulationId =
+    typeof state.articulation === 'string' &&
+    unlockedArticulations.includes(state.articulation) &&
+    ARTICULATIONS[state.articulation]
+      ? state.articulation
+      : 'arco';
+  const articulation = ARTICULATIONS[articulationId];
   const unlockedHalls = normalizeUnlockedHalls(state.unlockedHalls);
   const hallId: HallId =
     typeof state.hall === 'string' && unlockedHalls.includes(state.hall) && HALLS[state.hall]
@@ -562,12 +613,13 @@ export function computeMetrics(state: GameState): Metrics {
         ? def.groundingWeight *
           form.celloGroundingMult *
           chairCelloGroundingMult *
-          motifCelloGroundingMult
+          motifCelloGroundingMult *
+          articulation.celloGroundingMult
         : def.groundingWeight;
     groundingWeight += lvl * voiceGrounding;
     brassWeight += lvl * def.brassWeight;
   }
-  brassWeight *= hall.brassWeightMult * motifBrassWeightMult;
+  brassWeight *= hall.brassWeightMult * motifBrassWeightMult * articulation.brassWeightMult;
 
   // 2. Harmony multiplier
   const counterpointMult = 1 + upgrades.counterpoint * 0.15 + era.harmonyBonus;
@@ -600,12 +652,17 @@ export function computeMetrics(state: GameState): Metrics {
       form.polyrhythmMult *
       (1 + era.polyrhythmBonus) *
       chairPolyrhythmCanonMult *
-      motifPolyrhythmCanonMult
+      motifPolyrhythmCanonMult *
+      articulation.polyrhythmCanonMult
     : 0;
 
   const canonActive = formId === 'canon' && voices.violin >= 1 && voices.flute >= 1;
   const canonBonus = canonActive
-    ? 0.22 * counterpointMult * chairPolyrhythmCanonMult * motifPolyrhythmCanonMult
+    ? 0.22 *
+      counterpointMult *
+      chairPolyrhythmCanonMult *
+      motifPolyrhythmCanonMult *
+      articulation.polyrhythmCanonMult
     : 0;
 
   const rawHarmony =
@@ -613,14 +670,16 @@ export function computeMetrics(state: GameState): Metrics {
     mode.harmonyMult *
     hall.harmonyMult *
     form.harmonyMult *
-    motifHarmonyMult;
+    motifHarmonyMult *
+    articulation.harmonyMult;
   const harmonyCap =
     mode.harmonyCap +
     hall.harmonyCapBonus +
     form.harmonyCapBonus +
     chairHarmonyCapBonus +
     etudePassiveCapBonus +
-    motifHarmonyCapBonus;
+    motifHarmonyCapBonus +
+    articulation.harmonyCapBonus;
   const harmonyMult = clamp(rawHarmony, 1.0, harmonyCap);
 
   // 3. Tempo threshold & multiplier
@@ -634,7 +693,8 @@ export function computeMetrics(state: GameState): Metrics {
       hall.tempoThresholdOffset +
       form.tempoThresholdOffset +
       chairTempoThresholdOffset +
-      motifTempoThresholdOffset,
+      motifTempoThresholdOffset +
+      articulation.tempoThresholdOffset,
     MIN_BPM,
     MAX_BPM
   );
@@ -658,15 +718,18 @@ export function computeMetrics(state: GameState): Metrics {
 
   let clarityHint: string | null = null;
   if (brassMud > 0 && brassMud >= tempoFatigue) {
-    if (hall.id === 'stone_vault' && form.id === 'minimalist_phase') {
-      clarityHint =
-        'Brass Mud: Stone Vault amplifies Brass (+30%) & Minimalist Phase lowers Cello Grounding (−20%) — add Chamber Cello or Hall Acoustics.';
-    } else if (form.id === 'minimalist_phase') {
-      clarityHint =
-        'Brass Mud: Minimalist Phase lowers Cello Grounding (−20%) — add Chamber Cello, Hall Acoustics, or switch Form.';
-    } else if (hall.id === 'stone_vault') {
-      clarityHint =
-        'Brass Mud: Stone Vault amplifies Brass (+30%) — add Chamber Cello, Hall Acoustics, or switch venue.';
+    const mudCauses: string[] = [];
+    if (hall.id === 'stone_vault') {
+      mudCauses.push('Stone Vault amplifies Brass (+30%)');
+    }
+    if (form.id === 'minimalist_phase') {
+      mudCauses.push('Minimalist Phase lowers Cello Grounding (−20%)');
+    }
+    if (articulation.id === 'pizzicato') {
+      mudCauses.push('Pizzicato lowers Cello Grounding (−15%)');
+    }
+    if (mudCauses.length > 0) {
+      clarityHint = `Brass Mud: ${mudCauses.join(' & ')} — add Chamber Cello or Hall Acoustics.`;
     } else if (hall.id === 'vienna_hall') {
       clarityHint =
         'Brass Mud: add Chamber Cello or Hall Acoustics to ground French Horns in Vienna Shoebox Hall.';
@@ -680,6 +743,9 @@ export function computeMetrics(state: GameState): Metrics {
     }
     if (form.tempoThresholdOffset < 0) {
       modifiers.push(`${form.shortName} ${form.tempoThresholdOffset} BPM`);
+    }
+    if (articulation.tempoThresholdOffset < 0) {
+      modifiers.push(`${articulation.shortName} ${articulation.tempoThresholdOffset} BPM`);
     }
     for (const chairId of activeChairs) {
       const chair = CHAIRS[chairId];
@@ -716,6 +782,7 @@ export function computeMetrics(state: GameState): Metrics {
     chairMasteryMult *
     etudePassiveMasteryMult *
     motifMasteryMult *
+    articulation.masteryMult *
     harpBonus *
     voiceMasteryBonus *
     dynamicsMult *
@@ -757,6 +824,7 @@ export function computeMetrics(state: GameState): Metrics {
     optimalBpm,
     modeId: mode.id,
     formId,
+    articulationId,
     hallId: hall.id,
     activeChairs,
     completedEtudes,
@@ -892,6 +960,11 @@ export function premiere(state: GameState): PremiereResult | null {
   const unlockedForms = normalizeUnlockedForms(state.unlockedForms);
   state.unlockedForms = unlockedForms;
   state.form = unlockedForms.includes(state.form) ? state.form : 'strophic';
+  const unlockedArticulations = normalizeUnlockedArticulations(state.unlockedArticulations);
+  state.unlockedArticulations = unlockedArticulations;
+  state.articulation = unlockedArticulations.includes(state.articulation)
+    ? state.articulation
+    : 'arco';
   const unlockedHalls = normalizeUnlockedHalls(state.unlockedHalls);
   state.unlockedHalls = unlockedHalls;
   state.hall = unlockedHalls.includes(state.hall) ? state.hall : 'cedar_salon';
@@ -920,6 +993,11 @@ export function serializeState(state: GameState, nowMs = Date.now()): string {
     typeof state.form === 'string' && unlockedForms.includes(state.form)
       ? state.form
       : 'strophic';
+  const unlockedArticulations = normalizeUnlockedArticulations(state.unlockedArticulations);
+  const articulation: ArticulationId =
+    typeof state.articulation === 'string' && unlockedArticulations.includes(state.articulation)
+      ? state.articulation
+      : 'arco';
   const unlockedHalls = normalizeUnlockedHalls(state.unlockedHalls);
   const hall: HallId =
     typeof state.hall === 'string' && unlockedHalls.includes(state.hall)
@@ -936,6 +1014,8 @@ export function serializeState(state: GameState, nowMs = Date.now()): string {
     lastSavedAt: safeNow,
     form,
     unlockedForms,
+    articulation,
+    unlockedArticulations,
     hall,
     unlockedHalls,
     unlockedChairs,
@@ -977,6 +1057,13 @@ export function deserializeState(raw: string | null, nowMs = Date.now()): GameSt
     typeof obj.form === 'string' && unlockedForms.includes(obj.form as FormId)
       ? (obj.form as FormId)
       : defaults.form;
+
+  const unlockedArticulations = normalizeUnlockedArticulations(obj.unlockedArticulations);
+  const articulation: ArticulationId =
+    typeof obj.articulation === 'string' &&
+    unlockedArticulations.includes(obj.articulation as ArticulationId)
+      ? (obj.articulation as ArticulationId)
+      : defaults.articulation;
 
   const unlockedHalls = normalizeUnlockedHalls(obj.unlockedHalls);
   const hall: HallId =
@@ -1038,6 +1125,8 @@ export function deserializeState(raw: string | null, nowMs = Date.now()): GameSt
     mode,
     form,
     unlockedForms,
+    articulation,
+    unlockedArticulations,
     hall,
     unlockedHalls,
     unlockedChairs,

@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HALLS } from '../engine/data';
+import { FORM_ORDER, HALLS } from '../engine/data';
 import { createInitialState } from '../engine/sim';
-import { createOrchestraSynth, isChairEngaged, isMotifEngaged } from './synth';
+import {
+  createOrchestraSynth,
+  getActiveArticulation,
+  isChairEngaged,
+  isMotifEngaged,
+} from './synth';
 
 function createMockAudioContext(options: { includeSpatial?: boolean } = {}) {
   const includeSpatial = options.includeSpatial ?? true;
@@ -15,16 +20,16 @@ function createMockAudioContext(options: { includeSpatial?: boolean } = {}) {
 
   class MockAudioParam {
     value = 0;
-    setValueAtTime = vi.fn((val: number) => {
+    setValueAtTime = vi.fn((val: number, _time?: number) => {
       this.value = val;
     });
-    setTargetAtTime = vi.fn((val: number) => {
+    setTargetAtTime = vi.fn((val: number, _startTime?: number, _timeConstant?: number) => {
       this.value = val;
     });
-    linearRampToValueAtTime = vi.fn((val: number) => {
+    linearRampToValueAtTime = vi.fn((val: number, _endTime?: number) => {
       this.value = val;
     });
-    exponentialRampToValueAtTime = vi.fn((val: number) => {
+    exponentialRampToValueAtTime = vi.fn((val: number, _endTime?: number) => {
       this.value = val;
     });
   }
@@ -69,6 +74,7 @@ function createMockAudioContext(options: { includeSpatial?: boolean } = {}) {
   const createdFilters: MockFilterNode[] = [];
   const createdPanners: MockStereoPannerNode[] = [];
   const createdDelays: MockDelayNode[] = [];
+  const createdOscNodes: MockOscillatorNode[] = [];
 
   class MockOscillatorNode extends MockNode {
     type: OscillatorType = 'sine';
@@ -79,6 +85,7 @@ function createMockAudioContext(options: { includeSpatial?: boolean } = {}) {
     constructor() {
       super();
       createdOscillators.push(this.record);
+      createdOscNodes.push(this);
     }
 
     start = vi.fn(() => {
@@ -140,6 +147,7 @@ function createMockAudioContext(options: { includeSpatial?: boolean } = {}) {
   return {
     MockAudioContext,
     createdOscillators,
+    createdOscNodes,
     createdGains,
     createdFilters,
     createdPanners,
@@ -737,5 +745,208 @@ describe('Orchestra Synthesizer', () => {
     expect(cadencePans[0]).toBeCloseTo(-0.25, 6);
     expect(cadencePans[1]).toBeCloseTo(0, 6);
     expect(cadencePans[2]).toBeCloseTo(0.25, 6);
+  });
+
+  it('resolves getActiveArticulation and synthesizes Pizzicato sweeps and Con Sordino bandpass formants across forms', async () => {
+    const state = createInitialState();
+    expect(getActiveArticulation(state)).toBe('arco');
+    state.articulation = 'pizzicato';
+    expect(getActiveArticulation(state)).toBe('pizzicato');
+    state.articulation = 'con_sordino';
+    expect(getActiveArticulation(state)).toBe('con_sordino');
+    // @ts-expect-error verifying runtime fallback for invalid articulation
+    state.articulation = 'spiccato';
+    expect(getActiveArticulation(state)).toBe('arco');
+
+    const { MockAudioContext, createdOscillators, createdOscNodes, createdFilters } =
+      createMockAudioContext();
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    const synth = createOrchestraSynth();
+    await synth.setEnabled(true);
+
+    // 1. Pizzicato: Cello/Contrabass & Violin emit pitch + filter exponentialRamps with >0 targets & endTime > now
+    const pizzState = createInitialState();
+    pizzState.articulation = 'pizzicato';
+    pizzState.voices = {
+      metronome: 0,
+      cello: 1,
+      violin: 1,
+      flute: 1,
+      horn: 1,
+      harp: 1,
+    };
+    pizzState.unlockedChairs = ['contrabass', 'clarinet', 'celesta'];
+    pizzState.activeChairs = ['contrabass', 'clarinet', 'celesta'];
+
+    const oscBeforePizz = createdOscNodes.length;
+    const filtersBeforePizz = createdFilters.length;
+    synth.triggerStep(0, 0, pizzState); // Cello (+Contrabass), Violin, Flute (+Clarinet), Horn
+    const pizzOscNodes = createdOscNodes.slice(oscBeforePizz);
+    const pizzFilters = createdFilters.slice(filtersBeforePizz);
+
+    // First 4 oscillators are Cello (2) + Contrabass (2), 5th is Violin -> all 5 have pitch drop ramps
+    expect(pizzOscNodes.length).toBeGreaterThanOrEqual(8);
+    for (let i = 0; i < 5; i++) {
+      const osc = pizzOscNodes[i];
+      expect(osc.frequency.setValueAtTime).toHaveBeenCalledTimes(1);
+      expect(osc.frequency.exponentialRampToValueAtTime).toHaveBeenCalledTimes(1);
+      const [startFreq] = osc.frequency.setValueAtTime.mock.calls[0] as [number, number];
+      const [targetFreq, endAt] = osc.frequency.exponentialRampToValueAtTime.mock.calls[0] as [
+        number,
+        number,
+      ];
+      expect(startFreq).toBeGreaterThan(targetFreq);
+      expect(targetFreq).toBeGreaterThan(20);
+      expect(Number.isFinite(targetFreq)).toBe(true);
+      expect(endAt).toBeGreaterThan(1.0);
+    }
+
+    // All pizzicato voice filters sweep downward cleanly
+    for (const filter of pizzFilters) {
+      expect(filter.type).toBe('lowpass');
+      expect(filter.frequency.exponentialRampToValueAtTime).toHaveBeenCalledTimes(1);
+      const [startCutoff] = filter.frequency.setValueAtTime.mock.calls[0] as [number, number];
+      const [endCutoff, cutoffEndAt] = filter.frequency.exponentialRampToValueAtTime.mock
+        .calls[0] as [number, number];
+      expect(startCutoff).toBeGreaterThan(endCutoff);
+      expect(endCutoff).toBeGreaterThan(0);
+      expect(Number.isFinite(endCutoff)).toBe(true);
+      expect(cutoffEndAt).toBeGreaterThan(1.0);
+    }
+
+    // Harp + Celesta step 1 in Pizzicato also sweeps downward cleanly
+    const filtersBeforeHarp = createdFilters.length;
+    synth.triggerStep(1, 0, pizzState);
+    const harpPizzFilters = createdFilters.slice(filtersBeforeHarp);
+    expect(harpPizzFilters).toHaveLength(3);
+    for (const filter of harpPizzFilters) {
+      expect(filter.frequency.exponentialRampToValueAtTime).toHaveBeenCalledTimes(1);
+    }
+
+    // 2. Con Sordino: Cello & Violin emit 'bandpass' wooden bridge-mute formant layers
+    const sordState = createInitialState();
+    sordState.articulation = 'con_sordino';
+    sordState.voices = {
+      metronome: 0,
+      cello: 1,
+      violin: 1,
+      flute: 1,
+      horn: 1,
+      harp: 1,
+    };
+    sordState.unlockedChairs = ['contrabass', 'clarinet', 'celesta'];
+    sordState.activeChairs = ['contrabass', 'clarinet', 'celesta'];
+
+    const filtersBeforeSord = createdFilters.length;
+    const oscsBeforeSord = createdOscillators.length;
+    synth.triggerStep(0, 0, sordState);
+    const sordFilters = createdFilters.slice(filtersBeforeSord);
+    const sordOscs = createdOscillators.slice(oscsBeforeSord);
+    const bandpassFilters = sordFilters.filter((f) => f.type === 'bandpass');
+    expect(bandpassFilters).toHaveLength(2); // Cello formant + Violin formant
+    expect(bandpassFilters[0].Q.value).toBeCloseTo(2.4, 6);
+    expect(bandpassFilters[1].Q.value).toBeCloseTo(2.6, 6);
+    expect(sordOscs.length).toBeGreaterThanOrEqual(10);
+
+    // 3. All musical forms x articulations trigger cleanly without throwing
+    for (const form of FORM_ORDER) {
+      for (const articulation of ['arco', 'pizzicato', 'con_sordino'] as const) {
+        const combo = createInitialState();
+        combo.form = form;
+        combo.articulation = articulation;
+        combo.voices = {
+          metronome: 1,
+          cello: 1,
+          violin: 1,
+          flute: 1,
+          horn: 1,
+          harp: 1,
+        };
+        for (let step = 0; step < 16; step++) {
+          expect(() => synth.triggerStep(step, 1, combo)).not.toThrow();
+        }
+      }
+    }
+  });
+
+  it('degrades gracefully on minimal AudioParams without exponentialRampToValueAtTime', async () => {
+    class MinimalParam {
+      value = 0;
+      setValueAtTime = vi.fn((val: number) => {
+        this.value = val;
+      });
+      setTargetAtTime = vi.fn((val: number) => {
+        this.value = val;
+      });
+      linearRampToValueAtTime = vi.fn((val: number) => {
+        this.value = val;
+      });
+    }
+
+    class MinimalNode {
+      connect = vi.fn();
+      disconnect = vi.fn();
+    }
+
+    class MinimalGain extends MinimalNode {
+      gain = new MinimalParam();
+    }
+
+    class MinimalFilter extends MinimalNode {
+      type: BiquadFilterType = 'lowpass';
+      frequency = new MinimalParam();
+      Q = new MinimalParam();
+    }
+
+    class MinimalCompressor extends MinimalNode {
+      threshold = new MinimalParam();
+      knee = new MinimalParam();
+      ratio = new MinimalParam();
+      attack = new MinimalParam();
+      release = new MinimalParam();
+    }
+
+    class MinimalOsc extends MinimalNode {
+      type: OscillatorType = 'sine';
+      frequency = new MinimalParam();
+      onended: (() => void) | null = null;
+      start = vi.fn();
+      stop = vi.fn(() => {
+        this.onended?.();
+      });
+    }
+
+    class MinimalAudioContext {
+      state: AudioContextState = 'running';
+      currentTime = 2.0;
+      destination = new MinimalNode();
+      createGain = vi.fn(() => new MinimalGain());
+      createBiquadFilter = vi.fn(() => new MinimalFilter());
+      createDynamicsCompressor = vi.fn(() => new MinimalCompressor());
+      createOscillator = vi.fn(() => new MinimalOsc());
+      resume = vi.fn(async () => {
+        this.state = 'running';
+      });
+      suspend = vi.fn(async () => {
+        this.state = 'suspended';
+      });
+    }
+
+    vi.stubGlobal('window', { AudioContext: MinimalAudioContext });
+
+    const synth = createOrchestraSynth();
+    await synth.setEnabled(true);
+
+    const state = createInitialState();
+    state.voices = { metronome: 1, cello: 1, violin: 1, flute: 1, horn: 1, harp: 1 };
+    state.unlockedChairs = ['contrabass', 'clarinet', 'celesta'];
+    state.activeChairs = ['contrabass', 'clarinet', 'celesta'];
+
+    for (const articulation of ['pizzicato', 'con_sordino'] as const) {
+      state.articulation = articulation;
+      expect(() => synth.triggerStep(0, 0, state)).not.toThrow();
+      expect(() => synth.triggerStep(1, 0, state)).not.toThrow();
+    }
   });
 });
