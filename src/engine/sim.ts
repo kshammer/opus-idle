@@ -5,6 +5,10 @@ import {
   CHAIR_ORDER,
   DEFAULT_BPM,
   ERAS,
+  ETUDES,
+  ETUDE_ORDER,
+  ETUDE_PASSIVE_CAP_BONUS,
+  ETUDE_PASSIVE_MASTERY_BONUS,
   FORMS,
   FORM_ORDER,
   HALLS,
@@ -14,6 +18,7 @@ import {
   MIN_BPM,
   MODES,
   MODE_ORDER,
+  MOTIFS,
   OFFSTAGE_CAP_BONUS_SEC,
   REWARDED_BOOST_CHUNK_SEC,
   UPGRADES,
@@ -24,11 +29,13 @@ import {
 import type {
   ChairId,
   EraDef,
+  EtudeId,
   FormId,
   GameState,
   HallId,
   Metrics,
   ModeId,
+  MotifId,
   OfflineSummary,
   PremiereResult,
   ThemeMode,
@@ -174,6 +181,34 @@ export function normalizeActiveChairs(raw: unknown, unlocked: readonly ChairId[]
   return CHAIR_ORDER.filter((id) => active.has(id));
 }
 
+export function normalizeCompletedEtudes(raw: unknown): EtudeId[] {
+  const completed = new Set<EtudeId>();
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (typeof item === 'string' && ETUDE_ORDER.includes(item as EtudeId)) {
+        completed.add(item as EtudeId);
+      }
+    }
+  }
+  return ETUDE_ORDER.filter((id) => completed.has(id));
+}
+
+export function normalizeActiveMotif(
+  raw: unknown,
+  completedEtudes: readonly EtudeId[]
+): MotifId | null {
+  if (typeof raw !== 'string' || !MOTIFS[raw as MotifId]) {
+    return null;
+  }
+  const motifId = raw as MotifId;
+  for (const etudeId of completedEtudes) {
+    if (ETUDES[etudeId]?.motifId === motifId) {
+      return motifId;
+    }
+  }
+  return null;
+}
+
 export function getEraDef(eraIndex: number): { era: EraDef; isEncore: boolean } {
   const safeIndex = Number.isFinite(eraIndex) ? Math.max(0, Math.floor(eraIndex)) : 0;
   if (safeIndex < ERAS.length) {
@@ -232,6 +267,8 @@ export function createInitialState(nowMs = Date.now()): GameState {
     unlockedHalls: ['cedar_salon'],
     unlockedChairs: [],
     activeChairs: [],
+    completedEtudes: [],
+    activeMotif: null,
     voices: createInitialVoices(),
     upgrades: createInitialUpgrades(),
   };
@@ -378,6 +415,39 @@ export function toggleChair(state: GameState, chairId: ChairId): boolean {
   return true;
 }
 
+export function canClaimEtude(state: GameState, etudeId: EtudeId): boolean {
+  if (!ETUDES[etudeId]) return false;
+  const completed = normalizeCompletedEtudes(state.completedEtudes);
+  if (completed.includes(etudeId)) return false;
+  return computeMetrics(state).claimableEtudes.includes(etudeId);
+}
+
+export function claimEtude(state: GameState, etudeId: EtudeId): boolean {
+  const def = ETUDES[etudeId];
+  if (!def) return false;
+  const completed = normalizeCompletedEtudes(state.completedEtudes);
+  state.completedEtudes = completed;
+  if (completed.includes(etudeId)) return false;
+  if (!computeMetrics(state).claimableEtudes.includes(etudeId)) return false;
+
+  state.completedEtudes = normalizeCompletedEtudes([...completed, etudeId]);
+  state.activeMotif = def.motifId;
+  return true;
+}
+
+export function setActiveMotif(state: GameState, motifId: MotifId | null): boolean {
+  const completed = normalizeCompletedEtudes(state.completedEtudes);
+  state.completedEtudes = completed;
+  if (motifId === null) {
+    state.activeMotif = null;
+    return true;
+  }
+  const normalized = normalizeActiveMotif(motifId, completed);
+  if (normalized === null) return false;
+  state.activeMotif = normalized;
+  return true;
+}
+
 export function grantRewardedBoost(
   state: GameState,
   durationSec = REWARDED_BOOST_CHUNK_SEC
@@ -427,6 +497,20 @@ export function computeMetrics(state: GameState): Metrics {
   const unlockedChairs = normalizeUnlockedChairs(state.unlockedChairs);
   const activeChairPrefs = normalizeActiveChairs(state.activeChairs, unlockedChairs);
   const activeChairs = activeChairPrefs.filter((id) => voices[CHAIRS[id].voiceId] >= 1);
+  const completedEtudes = normalizeCompletedEtudes(state.completedEtudes);
+  const activeMotif = normalizeActiveMotif(state.activeMotif, completedEtudes);
+  const motif = activeMotif ? MOTIFS[activeMotif] : null;
+
+  const motifHarmonyMult = motif ? motif.harmonyMult : 1;
+  const motifHarmonyCapBonus = motif ? motif.harmonyCapBonus : 0;
+  const motifPolyrhythmCanonMult = motif ? motif.polyrhythmCanonMult : 1;
+  const motifBrassWeightMult = motif ? motif.brassWeightMult : 1;
+  const motifCelloGroundingMult = motif ? motif.celloGroundingMult : 1;
+  const motifMasteryMult = motif ? motif.masteryMult : 1;
+  const motifTempoThresholdOffset = motif ? motif.tempoThresholdOffset : 0;
+
+  const etudePassiveCapBonus = completedEtudes.length * ETUDE_PASSIVE_CAP_BONUS;
+  const etudePassiveMasteryMult = 1 + completedEtudes.length * ETUDE_PASSIVE_MASTERY_BONUS;
 
   const voiceOutputMultByVoice: Partial<Record<VoiceId, number>> = {};
   let chairCelloGroundingMult = 1;
@@ -475,12 +559,15 @@ export function computeMetrics(state: GameState): Metrics {
     if (lvl >= 1) activeVoiceCount += 1;
     const voiceGrounding =
       id === 'cello'
-        ? def.groundingWeight * form.celloGroundingMult * chairCelloGroundingMult
+        ? def.groundingWeight *
+          form.celloGroundingMult *
+          chairCelloGroundingMult *
+          motifCelloGroundingMult
         : def.groundingWeight;
     groundingWeight += lvl * voiceGrounding;
     brassWeight += lvl * def.brassWeight;
   }
-  brassWeight *= hall.brassWeightMult;
+  brassWeight *= hall.brassWeightMult * motifBrassWeightMult;
 
   // 2. Harmony multiplier
   const counterpointMult = 1 + upgrades.counterpoint * 0.15 + era.harmonyBonus;
@@ -512,19 +599,28 @@ export function computeMetrics(state: GameState): Metrics {
       mode.polyrhythmMult *
       form.polyrhythmMult *
       (1 + era.polyrhythmBonus) *
-      chairPolyrhythmCanonMult
+      chairPolyrhythmCanonMult *
+      motifPolyrhythmCanonMult
     : 0;
 
   const canonActive = formId === 'canon' && voices.violin >= 1 && voices.flute >= 1;
-  const canonBonus = canonActive ? 0.22 * counterpointMult * chairPolyrhythmCanonMult : 0;
+  const canonBonus = canonActive
+    ? 0.22 * counterpointMult * chairPolyrhythmCanonMult * motifPolyrhythmCanonMult
+    : 0;
 
   const rawHarmony =
     (1.0 + diversityBonus + stringsSynergy + balanceBonus + polyrhythmBonus + canonBonus) *
     mode.harmonyMult *
     hall.harmonyMult *
-    form.harmonyMult;
+    form.harmonyMult *
+    motifHarmonyMult;
   const harmonyCap =
-    mode.harmonyCap + hall.harmonyCapBonus + form.harmonyCapBonus + chairHarmonyCapBonus;
+    mode.harmonyCap +
+    hall.harmonyCapBonus +
+    form.harmonyCapBonus +
+    chairHarmonyCapBonus +
+    etudePassiveCapBonus +
+    motifHarmonyCapBonus;
   const harmonyMult = clamp(rawHarmony, 1.0, harmonyCap);
 
   // 3. Tempo threshold & multiplier
@@ -537,7 +633,8 @@ export function computeMetrics(state: GameState): Metrics {
       mode.tempoThresholdOffset +
       hall.tempoThresholdOffset +
       form.tempoThresholdOffset +
-      chairTempoThresholdOffset,
+      chairTempoThresholdOffset +
+      motifTempoThresholdOffset,
     MIN_BPM,
     MAX_BPM
   );
@@ -590,6 +687,9 @@ export function computeMetrics(state: GameState): Metrics {
         modifiers.push(`${chair.shortName} ${chair.tempoThresholdOffset} BPM`);
       }
     }
+    if (motif && motif.tempoThresholdOffset < 0) {
+      modifiers.push(`${motif.shortName} ${motif.tempoThresholdOffset} BPM`);
+    }
     clarityHint =
       modifiers.length > 0
         ? `Tempo Fatigue: above ${optimalBpm} BPM (${modifiers.join(', ')}) — lower Tempo or upgrade Precision.`
@@ -614,10 +714,34 @@ export function computeMetrics(state: GameState): Metrics {
     hall.masteryMult *
     form.masteryMult *
     chairMasteryMult *
+    etudePassiveMasteryMult *
+    motifMasteryMult *
     harpBonus *
     voiceMasteryBonus *
     dynamicsMult *
     clarityFactor;
+
+  const fullClarity = clarity >= 0.999;
+  const completedSet = new Set<EtudeId>(completedEtudes);
+  const claimableEtudes: EtudeId[] = [];
+  if (fullClarity) {
+    if (!completedSet.has('chamber_balance') && activeVoiceCount >= 4 && polyrhythmActive) {
+      claimableEtudes.push('chamber_balance');
+    }
+    if (!completedSet.has('brass_discipline') && voices.horn >= 2 && brassMud === 0) {
+      claimableEtudes.push('brass_discipline');
+    }
+    if (!completedSet.has('allegro_precision') && bpm >= 112 && tempoFatigue === 0) {
+      claimableEtudes.push('allegro_precision');
+    }
+    if (
+      !completedSet.has('symphonic_architecture') &&
+      activeVoiceCount >= VOICE_ORDER.length &&
+      (formId !== 'strophic' || hallId !== 'cedar_salon')
+    ) {
+      claimableEtudes.push('symphonic_architecture');
+    }
+  }
 
   const secondsToFullMastery =
     mastery >= 100 ? 0 : masteryPerSec <= 0 ? Infinity : (100 - mastery) / masteryPerSec;
@@ -635,6 +759,9 @@ export function computeMetrics(state: GameState): Metrics {
     formId,
     hallId: hall.id,
     activeChairs,
+    completedEtudes,
+    claimableEtudes,
+    activeMotif,
     era,
     isEncore,
     baseRate,
@@ -771,6 +898,9 @@ export function premiere(state: GameState): PremiereResult | null {
   const unlockedChairs = normalizeUnlockedChairs(state.unlockedChairs);
   state.unlockedChairs = unlockedChairs;
   state.activeChairs = normalizeActiveChairs(state.activeChairs, unlockedChairs);
+  const completedEtudes = normalizeCompletedEtudes(state.completedEtudes);
+  state.completedEtudes = completedEtudes;
+  state.activeMotif = normalizeActiveMotif(state.activeMotif, completedEtudes);
 
   return {
     acclaimGained,
@@ -797,6 +927,8 @@ export function serializeState(state: GameState, nowMs = Date.now()): string {
       : 'cedar_salon';
   const unlockedChairs = normalizeUnlockedChairs(state.unlockedChairs);
   const activeChairs = normalizeActiveChairs(state.activeChairs, unlockedChairs);
+  const completedEtudes = normalizeCompletedEtudes(state.completedEtudes);
+  const activeMotif = normalizeActiveMotif(state.activeMotif, completedEtudes);
   const snapshot: GameState = {
     ...deserializeState(null, safeNow),
     ...state,
@@ -808,6 +940,8 @@ export function serializeState(state: GameState, nowMs = Date.now()): string {
     unlockedHalls,
     unlockedChairs,
     activeChairs,
+    completedEtudes,
+    activeMotif,
     voices: normalizeVoices(state.voices),
     upgrades: normalizeUpgrades(state.upgrades),
   };
@@ -852,6 +986,8 @@ export function deserializeState(raw: string | null, nowMs = Date.now()): GameSt
 
   const unlockedChairs = normalizeUnlockedChairs(obj.unlockedChairs);
   const activeChairs = normalizeActiveChairs(obj.activeChairs, unlockedChairs);
+  const completedEtudes = normalizeCompletedEtudes(obj.completedEtudes);
+  const activeMotif = normalizeActiveMotif(obj.activeMotif, completedEtudes);
 
   const bpm =
     typeof obj.bpm === 'number' && Number.isFinite(obj.bpm)
@@ -906,6 +1042,8 @@ export function deserializeState(raw: string | null, nowMs = Date.now()): GameSt
     unlockedHalls,
     unlockedChairs,
     activeChairs,
+    completedEtudes,
+    activeMotif,
     voices: normalizeVoices(obj.voices),
     upgrades: normalizeUpgrades(obj.upgrades),
   };

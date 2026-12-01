@@ -3,6 +3,7 @@
     FORMS,
     HALLS,
     MODES,
+    MOTIFS,
     VOICES,
     VOICE_ORDER,
     getFormVoiceSteps,
@@ -32,7 +33,7 @@
     <div class="beat-title-group">
       <span class="serif beat-era">{metrics.era.name}</span>
       <span class="muted-text beat-meta tabular">
-        {modeDef.name} · {formDef.shortName} · {hallDef.shortName} · {gameState.bpm} BPM
+        {modeDef.name} · {formDef.shortName} · {hallDef.shortName} · {gameState.bpm} BPM{#if metrics.activeMotif} · {MOTIFS[metrics.activeMotif].shortName}{/if}
       </span>
     </div>
     <span class="badge tabular" aria-label="Current measure and step">
@@ -56,6 +57,7 @@
             {#if chairEngaged}
               <span
                 class="chair-pip"
+                role="img"
                 title={chair?.name}
                 aria-label={`${chair?.name} active`}
               ></span>

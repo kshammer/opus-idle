@@ -1,4 +1,15 @@
-import { CHAIRS, ERAS, FORMS, HALLS, MODES, getFormVoiceSteps } from '../engine/data';
+import {
+  CHAIRS,
+  ERAS,
+  ETUDES,
+  ETUDE_ORDER,
+  FORMS,
+  HALLS,
+  MODES,
+  MOTIFS,
+  VOICE_ORDER,
+  getFormVoiceSteps,
+} from '../engine/data';
 import { getEraDef } from '../engine/sim';
 import type {
   ChairId,
@@ -7,6 +18,7 @@ import type {
   HallId,
   ModeDef,
   ModeId,
+  MotifId,
   VoiceId,
 } from '../engine/types';
 
@@ -16,6 +28,7 @@ export interface OrchestraSynth {
   setHall(hallId: HallId): void;
   triggerStep(step: number, measure: number, state: GameState): void;
   playPremiereChord(mode: ModeId, hallId?: HallId): void;
+  playEtudeCadence(mode: ModeId, hallId?: HallId): void;
   suspend(): Promise<void>;
   resume(): Promise<void>;
 }
@@ -27,6 +40,7 @@ interface ToneOptions {
   attackSec: number;
   decaySec: number;
   cutoffHz: number;
+  q?: number;
   pan?: number;
   startOffsetSec?: number;
 }
@@ -91,6 +105,11 @@ const PHASE_VIOLIN = [0, 2, 4, 2, 0, 2, 4, 5] as const;
 const PHASE_FLUTE = [4, 6, 7, 6, 4] as const;
 const PHASE_HARP = [2, 4, 7, 9] as const;
 
+const INVERSION_PATTERN = [7, 5, 4, 2] as const;
+const CADENCE_DEGREES = [0, 4, 7] as const;
+const CADENCE_OCTAVES = [0, 0, 1] as const;
+const CADENCE_PANS = [-0.25, 0, 0.25] as const;
+
 export function isChairEngaged(state: GameState, chairId: ChairId): boolean {
   const def = CHAIRS[chairId];
   if (!def) return false;
@@ -98,6 +117,14 @@ export function isChairEngaged(state: GameState, chairId: ChairId): boolean {
   const active = Array.isArray(state.activeChairs) && state.activeChairs.includes(chairId);
   const parentLevel = state.voices?.[def.voiceId] ?? 0;
   return unlocked && active && Number.isFinite(parentLevel) && parentLevel >= 1;
+}
+
+export function isMotifEngaged(state: GameState, motifId: MotifId): boolean {
+  if (!MOTIFS[motifId] || state.activeMotif !== motifId) return false;
+  if (!Array.isArray(state.completedEtudes)) return false;
+  return ETUDE_ORDER.some(
+    (etudeId) => state.completedEtudes.includes(etudeId) && ETUDES[etudeId]?.motifId === motifId
+  );
 }
 
 export function createOrchestraSynth(): OrchestraSynth {
@@ -235,7 +262,11 @@ export function createOrchestraSynth(): OrchestraSynth {
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.setValueAtTime(Math.max(180, opts.cutoffHz), now);
-    filter.Q.value = 0.7;
+    const qVal =
+      typeof opts.q === 'number' && Number.isFinite(opts.q)
+        ? Math.max(0.5, Math.min(4.0, opts.q))
+        : 0.7;
+    filter.Q.setValueAtTime(qVal, now);
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, now);
@@ -285,6 +316,60 @@ export function createOrchestraSynth(): OrchestraSynth {
 
   function getVoiceSteps(formId: FormId, voiceId: VoiceId, measure: number): readonly number[] {
     return getFormVoiceSteps(formId, voiceId, measure);
+  }
+
+  function runWithContext(hallId: HallId | undefined, trigger: () => void): void {
+    if (!enabled) return;
+    if (hallId && HALLS[hallId] && hallId !== currentHallId) {
+      currentHallId = hallId;
+      if (ctx) {
+        applyHall(hallId);
+      }
+    }
+    const activeCtx = ensureContext();
+    if (!activeCtx) return;
+
+    if (activeCtx.state === 'suspended') {
+      void activeCtx
+        .resume()
+        .then(() => {
+          if (!enabled) {
+            if (activeCtx.state === 'running') {
+              void activeCtx.suspend().catch(() => {});
+            }
+            return;
+          }
+          trigger();
+        })
+        .catch(() => {});
+    } else {
+      trigger();
+    }
+  }
+
+  function playMutedHornEcho(freq: number, startOffsetSec: number, gainScale: number, decaySec: number): void {
+    playTone({
+      freq,
+      type: 'sawtooth',
+      gain: 0.052 * gainScale,
+      attackSec: 0.05,
+      decaySec,
+      cutoffHz: 960,
+      q: 2.6,
+      pan: -0.38,
+      startOffsetSec,
+    });
+    playTone({
+      freq,
+      type: 'triangle',
+      gain: 0.064 * gainScale,
+      attackSec: 0.05,
+      decaySec: decaySec * 1.1,
+      cutoffHz: 780,
+      q: 1.8,
+      pan: -0.38,
+      startOffsetSec,
+    });
   }
 
   return {
@@ -357,6 +442,10 @@ export function createOrchestraSynth(): OrchestraSynth {
       const bpm = Math.max(60, Math.min(140, state.bpm || 84));
       const stepSec = 60 / bpm / 4;
       const voices = state.voices;
+      let activeVoiceCount = 0;
+      for (const id of VOICE_ORDER) {
+        if ((voices[id] ?? 0) >= 1) activeVoiceCount += 1;
+      }
 
       const metroSteps = getVoiceSteps(formId, 'metronome', m);
       const celloSteps = getVoiceSteps(formId, 'cello', m);
@@ -552,6 +641,18 @@ export function createOrchestraSynth(): OrchestraSynth {
           cutoffHz,
           pan: VOICE_PAN.horn,
         });
+        if (isMotifEngaged(state, 'stopped_horn_echo')) {
+          playMutedHornEcho(freq, stepSec * 2, 1.0, stepSec * 4.5);
+        }
+      } else if (
+        isMotifEngaged(state, 'stopped_horn_echo') &&
+        (voices.horn ?? 0) === 0 &&
+        activeVoiceCount >= 2 &&
+        s === 12 &&
+        bar % 2 === 1
+      ) {
+        const distantFreq = midiToFreq(scaleMidi(mode, chordRoot + 4, -1) + 7);
+        playMutedHornEcho(distantFreq, 0, 0.78, stepSec * 5.0);
       }
 
       // 6. Harp & Timpani
@@ -603,20 +704,84 @@ export function createOrchestraSynth(): OrchestraSynth {
           });
         }
       }
+
+      // 7. Encore Motifs
+      if (activeVoiceCount >= 2) {
+        if (isMotifEngaged(state, 'hemiola_spark') && (s === 3 || s === 9 || s === 15)) {
+          const degree = chordRoot + (s === 3 ? 4 : s === 9 ? 7 : 9);
+          const hemiolaFreq = midiToFreq(scaleMidi(mode, degree, 1));
+          playTone({
+            freq: hemiolaFreq,
+            type: 'triangle',
+            gain: 0.065,
+            attackSec: 0.006,
+            decaySec: stepSec * 1.9,
+            cutoffHz: 2400,
+            pan: -0.28,
+          });
+          playTone({
+            freq: hemiolaFreq * 2,
+            type: 'sine',
+            gain: 0.032,
+            attackSec: 0.005,
+            decaySec: stepSec * 1.3,
+            cutoffHz: 3000,
+            pan: -0.24,
+          });
+        }
+
+        if (
+          isMotifEngaged(state, 'baroque_trill') &&
+          ((s === 12 && (bar === 1 || bar === 3)) || (s === 6 && bar === 3))
+        ) {
+          const baseDeg = chordRoot + (s === 6 ? 4 : 6);
+          const mordent = [baseDeg, baseDeg + 1, baseDeg] as const;
+          const trillSpacing = Math.min(0.065, stepSec * 0.45);
+          mordent.forEach((deg, idx) => {
+            playTone({
+              freq: midiToFreq(scaleMidi(mode, deg, 1)),
+              type: idx === 1 ? 'sine' : 'triangle',
+              gain: idx === 2 ? 0.065 : 0.055,
+              attackSec: 0.008,
+              decaySec: idx === 2 ? stepSec * 2.4 : trillSpacing * 1.4,
+              cutoffHz: 2500,
+              pan: -0.32,
+              startOffsetSec: idx * trillSpacing,
+            });
+          });
+        }
+
+        if (
+          isMotifEngaged(state, 'contrapuntal_inversion') &&
+          (s === 2 || s === 6 || s === 10 || s === 14)
+        ) {
+          const idx = Math.floor((s - 2) / 4);
+          const degree = chordRoot + INVERSION_PATTERN[idx];
+          const mirrorFreq = midiToFreq(scaleMidi(mode, degree, 0));
+          playTone({
+            freq: mirrorFreq,
+            type: 'triangle',
+            gain: 0.072,
+            attackSec: 0.02,
+            decaySec: stepSec * 2.6,
+            cutoffHz: 1550,
+            pan: 0.22,
+          });
+          playTone({
+            freq: mirrorFreq,
+            type: 'sine',
+            gain: 0.048,
+            attackSec: 0.025,
+            decaySec: stepSec * 2.8,
+            cutoffHz: 1200,
+            pan: 0.22,
+          });
+        }
+      }
     },
 
     playPremiereChord(modeId: ModeId, hallId?: HallId): void {
-      if (!enabled) return;
-      if (hallId && HALLS[hallId] && hallId !== currentHallId) {
-        currentHallId = hallId;
-        if (ctx) {
-          applyHall(hallId);
-        }
-      }
-      const activeCtx = ensureContext();
-      if (!activeCtx) return;
-
-      const trigger = () => {
+      runWithContext(hallId, () => {
         const mode = MODES[modeId] ?? MODES.c_major;
         const degrees = [0, 2, 4, 7, 9];
         degrees.forEach((deg, idx) => {
@@ -631,24 +796,25 @@ export function createOrchestraSynth(): OrchestraSynth {
             startOffsetSec: idx * 0.075,
           });
         });
-      };
+      });
+    },
 
-      if (activeCtx.state === 'suspended') {
-        void activeCtx
-          .resume()
-          .then(() => {
-            if (!enabled) {
-              if (activeCtx.state === 'running') {
-                void activeCtx.suspend().catch(() => {});
-              }
-              return;
-            }
-            trigger();
-          })
-          .catch(() => {});
-      } else {
-        trigger();
-      }
+    playEtudeCadence(modeId: ModeId, hallId?: HallId): void {
+      runWithContext(hallId, () => {
+        const mode = MODES[modeId] ?? MODES.c_major;
+        CADENCE_DEGREES.forEach((deg, idx) => {
+          playTone({
+            freq: midiToFreq(scaleMidi(mode, deg, CADENCE_OCTAVES[idx])),
+            type: idx === 1 ? 'sine' : 'triangle',
+            gain: 0.095,
+            attackSec: 0.03,
+            decaySec: 0.95,
+            cutoffHz: 2100,
+            pan: CADENCE_PANS[idx],
+            startOffsetSec: idx * 0.08,
+          });
+        });
+      });
     },
 
     async suspend(): Promise<void> {

@@ -2,12 +2,16 @@ import type {
   ChairDef,
   ChairId,
   EraDef,
+  EtudeDef,
+  EtudeId,
   FormDef,
   FormId,
   HallDef,
   HallId,
   ModeDef,
   ModeId,
+  MotifDef,
+  MotifId,
   UpgradeDef,
   UpgradeId,
   VoiceDef,
@@ -503,6 +507,113 @@ export function getVoiceChair(voiceId: VoiceId): ChairDef | null {
   }
   return null;
 }
+
+export const ETUDE_PASSIVE_CAP_BONUS = 0.05;
+export const ETUDE_PASSIVE_MASTERY_BONUS = 0.04;
+
+export const ETUDE_ORDER: readonly EtudeId[] = [
+  'chamber_balance',
+  'brass_discipline',
+  'allegro_precision',
+  'symphonic_architecture',
+];
+
+export const ETUDES: Record<EtudeId, EtudeDef> = {
+  chamber_balance: {
+    id: 'chamber_balance',
+    roman: 'I',
+    name: 'Study in Counterpoint',
+    goal: '4+ active voices with 3:2 Polyrhythm at 100% Clarity',
+    motifId: 'hemiola_spark',
+  },
+  brass_discipline: {
+    id: 'brass_discipline',
+    roman: 'II',
+    name: 'Study in Brass Balance',
+    goal: 'French Horn Lv. 2+ with zero Brass Mud (100% Clarity)',
+    motifId: 'stopped_horn_echo',
+  },
+  allegro_precision: {
+    id: 'allegro_precision',
+    roman: 'III',
+    name: 'Study in Allegro Precision',
+    goal: 'Conduct at 112+ BPM with zero Tempo Fatigue (100% Clarity)',
+    motifId: 'baroque_trill',
+  },
+  symphonic_architecture: {
+    id: 'symphonic_architecture',
+    roman: 'IV',
+    name: 'Study in Acoustic Architecture',
+    goal: 'All 6 voices active in an unlocked Form or Venue at 100% Clarity',
+    motifId: 'contrapuntal_inversion',
+  },
+};
+
+export const MOTIF_ORDER: readonly MotifId[] = [
+  'hemiola_spark',
+  'stopped_horn_echo',
+  'baroque_trill',
+  'contrapuntal_inversion',
+];
+
+export const MOTIFS: Record<MotifId, MotifDef> = {
+  hemiola_spark: {
+    id: 'hemiola_spark',
+    name: 'Hemiola Spark',
+    shortName: 'Hemiola',
+    tag: '3:2 Accent',
+    summary: '+15% Poly/Canon · +0.15 Cap · −2 BPM',
+    harmonyMult: 1.0,
+    harmonyCapBonus: 0.15,
+    polyrhythmCanonMult: 1.15,
+    brassWeightMult: 1.0,
+    celloGroundingMult: 1.0,
+    masteryMult: 1.0,
+    tempoThresholdOffset: -2,
+  },
+  stopped_horn_echo: {
+    id: 'stopped_horn_echo',
+    name: 'Stopped Horn Echo',
+    shortName: 'Horn Echo',
+    tag: 'Muted Brass',
+    summary: '−15% Brass Weight · +6% Harmony · −2 BPM',
+    harmonyMult: 1.06,
+    harmonyCapBonus: 0,
+    polyrhythmCanonMult: 1.0,
+    brassWeightMult: 0.85,
+    celloGroundingMult: 1.0,
+    masteryMult: 1.0,
+    tempoThresholdOffset: -2,
+  },
+  baroque_trill: {
+    id: 'baroque_trill',
+    name: 'Baroque Ornament',
+    shortName: 'Trill',
+    tag: 'Cadence Trill',
+    summary: '+6 BPM limit · +8% Mastery · −5% Cello Grounding',
+    harmonyMult: 1.0,
+    harmonyCapBonus: 0,
+    polyrhythmCanonMult: 1.0,
+    brassWeightMult: 1.0,
+    celloGroundingMult: 0.95,
+    masteryMult: 1.08,
+    tempoThresholdOffset: 6,
+  },
+  contrapuntal_inversion: {
+    id: 'contrapuntal_inversion',
+    name: 'Contrapuntal Inversion',
+    shortName: 'Mirror',
+    tag: 'Mirror Voice',
+    summary: '+10% Harmony · +0.25 Cap · +10% Mastery · −4 BPM',
+    harmonyMult: 1.1,
+    harmonyCapBonus: 0.25,
+    polyrhythmCanonMult: 1.0,
+    brassWeightMult: 1.0,
+    celloGroundingMult: 1.0,
+    masteryMult: 1.1,
+    tempoThresholdOffset: -4,
+  },
+};
 
 export const ERAS: readonly EraDef[] = [
   {

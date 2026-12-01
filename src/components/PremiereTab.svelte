@@ -1,14 +1,23 @@
 <script lang="ts">
+  import {
+    ETUDES,
+    ETUDE_ORDER,
+    ETUDE_PASSIVE_CAP_BONUS,
+    ETUDE_PASSIVE_MASTERY_BONUS,
+    MOTIFS,
+  } from '../engine/data';
   import { formatDuration, formatNumber, getEraDef } from '../engine/sim';
-  import type { GameState, Metrics } from '../engine/types';
+  import type { EtudeId, GameState, Metrics, MotifId } from '../engine/types';
 
   interface Props {
     gameState: GameState;
     metrics: Metrics;
     onPremiere: () => void;
+    onClaimEtude: (etudeId: EtudeId) => void;
+    onSetMotif: (motifId: MotifId | null) => void;
   }
 
-  let { gameState, metrics, onPremiere }: Props = $props();
+  let { gameState, metrics, onPremiere, onClaimEtude, onSetMotif }: Props = $props();
 
   let masteryPct = $derived(Math.min(100, Math.max(0, gameState.mastery)));
   let resonanceGoal = $derived(metrics.era.premiereResonanceGoal);
@@ -16,6 +25,7 @@
     resonanceGoal > 0 ? Math.min(100, (gameState.runResonance / resonanceGoal) * 100) : 100
   );
   let nextEraInfo = $derived(getEraDef(gameState.eraIndex + 1));
+  let completedCount = $derived(metrics.completedEtudes.length);
 </script>
 
 <div class="tab-stack">
@@ -70,6 +80,83 @@
     </div>
   </section>
 
+  <section class="card etudes-card" aria-label="Conservatory Etudes">
+    <div class="card-header">
+      <h2 class="card-title serif">Conservatory Etudes</h2>
+      <span class="badge tabular" class:positive={completedCount > 0}>
+        {completedCount}/4 Certified
+      </span>
+    </div>
+    <p class="etude-passive muted-text tabular">
+      {#if completedCount > 0}
+        Passive Conservatory bonus: +{(completedCount * ETUDE_PASSIVE_CAP_BONUS).toFixed(2)} Harmony Cap · +{Math.round(completedCount * ETUDE_PASSIVE_MASTERY_BONUS * 100)}% Mastery
+      {:else}
+        Each certified Etude grants +0.05 Harmony Cap &amp; +4% Mastery, plus a toggleable Encore Motif.
+      {/if}
+    </p>
+
+    <div class="etude-list">
+      {#each ETUDE_ORDER as etudeId (etudeId)}
+        {@const etude = ETUDES[etudeId]}
+        {@const motif = MOTIFS[etude.motifId]}
+        {@const completed = metrics.completedEtudes.includes(etudeId)}
+        {@const claimable = metrics.claimableEtudes.includes(etudeId)}
+        {@const motifActive = metrics.activeMotif === motif.id}
+        <div
+          class="etude-row"
+          class:completed
+          class:claimable
+          class:motif-active={motifActive}
+        >
+          <div class="etude-info">
+            <div class="etude-head">
+              <span class="etude-title">{etude.roman}. {etude.name}</span>
+              {#if completed}
+                <span class="etude-tag">{motif.tag}</span>
+              {:else if claimable}
+                <span class="etude-tag ready">Ready</span>
+              {/if}
+            </div>
+            {#if completed}
+              <span class="etude-detail muted-text tabular">
+                <strong>{motif.name}</strong> · {motif.summary}
+              </span>
+            {:else}
+              <span class="etude-detail muted-text">{etude.goal}</span>
+              <span class="etude-reward muted-text tabular">
+                Encore: {motif.name} ({motif.summary})
+              </span>
+            {/if}
+          </div>
+
+          {#if !completed}
+            <button
+              type="button"
+              class="btn btn-sm etude-btn tabular"
+              class:btn-primary={claimable}
+              disabled={!claimable}
+              onclick={() => onClaimEtude(etudeId)}
+            >
+              {claimable ? 'Certify' : 'Locked'}
+            </button>
+          {:else}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={motifActive}
+              aria-label={`Toggle ${motif.name}`}
+              class="btn btn-sm motif-switch tabular"
+              class:active={motifActive}
+              onclick={() => onSetMotif(motifActive ? null : motif.id)}
+            >
+              {motifActive ? 'Active' : 'Off'}
+            </button>
+          {/if}
+        </div>
+      {/each}
+    </div>
+  </section>
+
   <section class="card era-card" aria-label="Current Era">
     <div class="card-header">
       <h2 class="card-title serif">Current Era: {metrics.era.name}</h2>
@@ -106,7 +193,7 @@
       {/if}
     </button>
     <p class="muted-text reset-note">
-      Premiere resets Voices, Upgrades, Resonance, and Mastery while advancing to the next Era and keeping Acclaim, unlocked Musical Forms, unlocked Acoustic Venues, unlocked Principal Chairs, Patron Pass, and Boost time.
+      Premiere resets Voices, Upgrades, Resonance, and Mastery while advancing to the next Era and keeping Acclaim, unlocked Musical Forms, unlocked Acoustic Venues, unlocked Principal Chairs, Conservatory Etudes, Encore Motifs, Patron Pass, and Boost time.
     </p>
   </section>
 </div>
@@ -189,5 +276,88 @@
     margin: 8px 0 0;
     font-size: 0.75rem;
     line-height: 1.35;
+  }
+
+  .etude-passive {
+    margin: 0 0 10px;
+    font-size: 0.74rem;
+    line-height: 1.35;
+  }
+
+  .etude-list {
+    display: flex;
+    flex-direction: column;
+    gap: 7px;
+  }
+
+  .etude-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background-color: var(--card-subtle);
+  }
+
+  .etude-row.claimable {
+    border-color: color-mix(in srgb, var(--positive) 45%, var(--border) 55%);
+    background-color: color-mix(in srgb, var(--positive-soft) 50%, var(--card-subtle) 50%);
+  }
+
+  .etude-row.motif-active {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--border) 55%);
+    background-color: color-mix(in srgb, var(--accent-soft) 55%, var(--card-subtle) 45%);
+  }
+
+  .etude-info {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .etude-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .etude-title {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--ink);
+  }
+
+  .etude-tag {
+    font-size: 0.66rem;
+    font-weight: 600;
+    color: var(--accent);
+  }
+
+  .etude-tag.ready {
+    color: var(--positive);
+  }
+
+  .etude-detail,
+  .etude-reward {
+    font-size: 0.7rem;
+    line-height: 1.3;
+  }
+
+  .etude-btn,
+  .motif-switch {
+    flex-shrink: 0;
+    min-width: 78px;
+    font-size: 0.74rem;
+  }
+
+  .motif-switch.active {
+    border-color: var(--accent);
+    background-color: var(--accent-soft);
+    color: var(--accent);
   }
 </style>

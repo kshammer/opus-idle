@@ -12,11 +12,13 @@
   import {
     buyUpgrade,
     buyVoice,
+    claimEtude,
     computeMetrics,
     createInitialState,
     formatNumber,
     grantRewardedBoost,
     premiere,
+    setActiveMotif,
     setForm,
     setHall,
     setMode,
@@ -31,10 +33,12 @@
   } from './engine/sim';
   import type {
     ChairId,
+    EtudeId,
     FormId,
     GameState,
     HallId,
     ModeId,
+    MotifId,
     OfflineSummary,
     PremiereResult,
     ThemeMode,
@@ -293,6 +297,21 @@
     persistNow();
   }
 
+  function handleClaimEtude(etudeId: EtudeId): void {
+    if (claimEtude(gameState, etudeId)) {
+      synth.playEtudeCadence(gameState.mode, gameState.hall);
+      void successHaptic(gameState.hapticsEnabled);
+      persistNow();
+    }
+  }
+
+  function handleSetMotif(motifId: MotifId | null): void {
+    if (setActiveMotif(gameState, motifId)) {
+      void tapHaptic(gameState.hapticsEnabled);
+      persistNow();
+    }
+  }
+
   async function handleToggleSound(): Promise<void> {
     const next = !gameState.soundEnabled;
     gameState.soundEnabled = next;
@@ -458,6 +477,8 @@
         {gameState}
         {metrics}
         onPremiere={handlePremiere}
+        onClaimEtude={handleClaimEtude}
+        onSetMotif={handleSetMotif}
       />
     {:else}
       <PatronTab
@@ -507,8 +528,11 @@
       aria-current={activeTab === 'premiere' ? 'page' : undefined}
       onclick={() => (activeTab = 'premiere')}
     >
-      {#if metrics.canPremiere}
-        <span class="nav-dot" aria-label="Premiere Ready"></span>
+      {#if metrics.canPremiere || metrics.claimableEtudes.length > 0}
+        <span
+          class="nav-dot"
+          aria-label={metrics.canPremiere ? 'Premiere Ready' : 'Etude Ready'}
+        ></span>
       {/if}
       <span>Premiere</span>
     </button>

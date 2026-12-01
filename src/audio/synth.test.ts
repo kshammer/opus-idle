@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HALLS } from '../engine/data';
 import { createInitialState } from '../engine/sim';
-import { createOrchestraSynth, isChairEngaged } from './synth';
+import { createOrchestraSynth, isChairEngaged, isMotifEngaged } from './synth';
 
 function createMockAudioContext(options: { includeSpatial?: boolean } = {}) {
   const includeSpatial = options.includeSpatial ?? true;
@@ -162,6 +162,7 @@ describe('Orchestra Synthesizer', () => {
 
     expect(() => synth.triggerStep(0, 0, state)).not.toThrow();
     expect(() => synth.playPremiereChord('c_major')).not.toThrow();
+    expect(() => synth.playEtudeCadence('c_major')).not.toThrow();
     await expect(synth.suspend()).resolves.toBeUndefined();
     await expect(synth.resume()).resolves.toBeUndefined();
   });
@@ -583,5 +584,158 @@ describe('Orchestra Synthesizer', () => {
       synth.triggerStep(step, 0, standbyState);
     }
     expect(createdOscillators).toHaveLength(beforeStandby);
+  });
+
+  it('evaluates isMotifEngaged and synthesizes all 4 Encore Motif layers plus playEtudeCadence', async () => {
+    const { MockAudioContext, createdOscillators, createdFilters, createdPanners } =
+      createMockAudioContext();
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    const synth = createOrchestraSynth();
+    await synth.setEnabled(true);
+
+    // 0. isMotifEngaged checks completedEtudes + activeMotif
+    const baseState = createInitialState();
+    expect(isMotifEngaged(baseState, 'hemiola_spark')).toBe(false);
+    baseState.activeMotif = 'hemiola_spark'; // uncompleted -> false
+    expect(isMotifEngaged(baseState, 'hemiola_spark')).toBe(false);
+    baseState.completedEtudes = ['chamber_balance'];
+    expect(isMotifEngaged(baseState, 'hemiola_spark')).toBe(true);
+    expect(isMotifEngaged(baseState, 'baroque_trill')).toBe(false);
+
+    // 1. Hemiola Spark: steps 3, 9, 15 when activeVoiceCount >= 2 (triangle + 2x upper harmonic sine)
+    const hemiolaState = createInitialState();
+    hemiolaState.completedEtudes = ['chamber_balance'];
+    hemiolaState.activeMotif = 'hemiola_spark';
+    hemiolaState.voices.metronome = 1;
+    hemiolaState.voices.cello = 0; // only 1 active voice -> no hemiola
+    const beforeSingleVoice = createdOscillators.length;
+    synth.triggerStep(3, 0, hemiolaState);
+    expect(createdOscillators).toHaveLength(beforeSingleVoice);
+
+    // Add violin (2 voices) but inspect step 3 (neither metronome nor violin triggers at step 3)
+    hemiolaState.voices.violin = 1;
+    const beforeHemiolaStep3 = createdOscillators.length;
+    synth.triggerStep(3, 0, hemiolaState);
+    const hemiolaStep3Oscs = createdOscillators.slice(beforeHemiolaStep3);
+    expect(hemiolaStep3Oscs).toHaveLength(2);
+    expect(hemiolaStep3Oscs[0].type).toBe('triangle');
+    expect(hemiolaStep3Oscs[1].type).toBe('sine');
+    expect(hemiolaStep3Oscs[1].freq).toBeCloseTo(hemiolaStep3Oscs[0].freq * 2, 6);
+
+    // Steps 9 and 15 also emit 2 oscillators each; step 5 emits none
+    const beforeHemiolaStep5 = createdOscillators.length;
+    synth.triggerStep(5, 0, hemiolaState);
+    expect(createdOscillators).toHaveLength(beforeHemiolaStep5);
+    synth.triggerStep(9, 0, hemiolaState);
+    synth.triggerStep(15, 0, hemiolaState);
+    expect(createdOscillators).toHaveLength(beforeHemiolaStep5 + 4);
+
+    // 2. Stopped Horn Echo: delayed echo on horn steps with Q=2.6 sawtooth & Q=1.8 triangle panned -0.38,
+    // plus distant call fallback at step 12 in odd bars when voices.horn === 0 && activeVoiceCount >= 2
+    const hornEchoState = createInitialState();
+    hornEchoState.hall = 'stone_vault'; // stereoWidth 1.0 for exact pan verification
+    hornEchoState.completedEtudes = ['brass_discipline'];
+    hornEchoState.activeMotif = 'stopped_horn_echo';
+    hornEchoState.voices.metronome = 0;
+    hornEchoState.voices.horn = 1;
+
+    const oscBeforeHornEcho = createdOscillators.length;
+    const filterBeforeHornEcho = createdFilters.length;
+    const panBeforeHornEcho = createdPanners.length;
+    synth.triggerStep(0, 0, hornEchoState);
+    const hornEchoOscs = createdOscillators.slice(oscBeforeHornEcho);
+    // 1 regular horn triangle + 2 muted echo oscillators (sawtooth + triangle)
+    expect(hornEchoOscs).toHaveLength(3);
+    expect(hornEchoOscs[1].type).toBe('sawtooth');
+    expect(hornEchoOscs[1].freq).toBeCloseTo(hornEchoOscs[0].freq, 6);
+    expect(hornEchoOscs[2].type).toBe('triangle');
+    expect(hornEchoOscs[2].freq).toBeCloseTo(hornEchoOscs[0].freq, 6);
+
+    const hornEchoFilters = createdFilters.slice(filterBeforeHornEcho);
+    expect(hornEchoFilters[1].Q.value).toBeCloseTo(2.6, 6);
+    expect(hornEchoFilters[2].Q.value).toBeCloseTo(1.8, 6);
+
+    const hornEchoPans = createdPanners.slice(panBeforeHornEcho);
+    expect(hornEchoPans[1].pan.value).toBeCloseTo(-0.38, 6);
+    expect(hornEchoPans[2].pan.value).toBeCloseTo(-0.38, 6);
+
+    // Fallback distant call when horn === 0 and activeVoiceCount >= 2 on s=12, odd bar
+    hornEchoState.voices.horn = 0;
+    hornEchoState.voices.cello = 1;
+    hornEchoState.voices.violin = 1;
+    const beforeFallbackEven = createdOscillators.length;
+    synth.triggerStep(12, 0, hornEchoState); // bar 0 (even) -> violin only (1 osc)
+    expect(createdOscillators).toHaveLength(beforeFallbackEven + 1);
+
+    const beforeFallbackOdd = createdOscillators.length;
+    synth.triggerStep(12, 1, hornEchoState); // bar 1 (odd) -> violin (1) + distant call (2)
+    const oddAdded = createdOscillators.slice(beforeFallbackOdd);
+    expect(oddAdded).toHaveLength(3);
+    expect(oddAdded[1].type).toBe('sawtooth');
+    expect(oddAdded[2].type).toBe('triangle');
+
+    // 3. Baroque Ornament: 3-note mordent on (s===12 && (bar===1 || bar===3)) || (s===6 && bar===3)
+    const trillState = createInitialState();
+    trillState.completedEtudes = ['allegro_precision'];
+    trillState.activeMotif = 'baroque_trill';
+    trillState.voices.metronome = 0;
+    trillState.voices.cello = 1;
+    trillState.voices.harp = 1; // 2 active voices, neither triggers at step 6 or 12
+
+    const beforeTrillBar0 = createdOscillators.length;
+    synth.triggerStep(12, 0, trillState);
+    expect(createdOscillators).toHaveLength(beforeTrillBar0);
+
+    const beforeTrillBar1 = createdOscillators.length;
+    synth.triggerStep(12, 1, trillState);
+    const trillOscs = createdOscillators.slice(beforeTrillBar1);
+    expect(trillOscs).toHaveLength(3);
+    expect(trillOscs[1].freq).toBeGreaterThan(trillOscs[0].freq);
+    expect(trillOscs[2].freq).toBeCloseTo(trillOscs[0].freq, 6);
+
+    const beforeTrillBar3Step6 = createdOscillators.length;
+    synth.triggerStep(6, 3, trillState);
+    expect(createdOscillators).toHaveLength(beforeTrillBar3Step6 + 3);
+
+    // 4. Contrapuntal Inversion: descending mirror contour [7, 5, 4, 2] on steps 2, 6, 10, 14
+    const mirrorState = createInitialState();
+    mirrorState.hall = 'stone_vault';
+    mirrorState.completedEtudes = ['symphonic_architecture'];
+    mirrorState.activeMotif = 'contrapuntal_inversion';
+    mirrorState.voices.metronome = 0;
+    mirrorState.voices.cello = 1;
+    mirrorState.voices.harp = 1; // silent at steps 2, 6, 10, 14
+
+    const mirrorFreqs: number[] = [];
+    for (const step of [2, 6, 10, 14]) {
+      const beforeMirror = createdOscillators.length;
+      const panBeforeMirror = createdPanners.length;
+      synth.triggerStep(step, 0, mirrorState);
+      const added = createdOscillators.slice(beforeMirror);
+      expect(added).toHaveLength(2);
+      expect(added[0].type).toBe('triangle');
+      expect(added[1].type).toBe('sine');
+      expect(added[1].freq).toBeCloseTo(added[0].freq, 6);
+      const mirrorPans = createdPanners.slice(panBeforeMirror);
+      expect(mirrorPans[0].pan.value).toBeCloseTo(0.22, 6);
+      mirrorFreqs.push(added[0].freq);
+    }
+    expect(mirrorFreqs[0]).toBeGreaterThan(mirrorFreqs[1]);
+    expect(mirrorFreqs[1]).toBeGreaterThan(mirrorFreqs[2]);
+    expect(mirrorFreqs[2]).toBeGreaterThan(mirrorFreqs[3]);
+
+    // 5. playEtudeCadence: 3-note ascending chamber cadence [0, 4, 7] panned [-0.25, 0, 0.25]
+    const beforeCadence = createdOscillators.length;
+    const panBeforeCadence = createdPanners.length;
+    synth.playEtudeCadence('c_major', 'stone_vault');
+    const cadenceOscs = createdOscillators.slice(beforeCadence);
+    expect(cadenceOscs).toHaveLength(3);
+    expect(cadenceOscs[1].freq).toBeGreaterThan(cadenceOscs[0].freq);
+    expect(cadenceOscs[2].freq).toBeGreaterThan(cadenceOscs[1].freq);
+    const cadencePans = createdPanners.slice(panBeforeCadence).map((p) => p.pan.value);
+    expect(cadencePans[0]).toBeCloseTo(-0.25, 6);
+    expect(cadencePans[1]).toBeCloseTo(0, 6);
+    expect(cadencePans[2]).toBeCloseTo(0.25, 6);
   });
 });

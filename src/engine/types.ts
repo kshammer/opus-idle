@@ -8,6 +8,18 @@ export type HallId = 'cedar_salon' | 'vienna_hall' | 'stone_vault';
 
 export type ChairId = 'contrabass' | 'clarinet' | 'celesta';
 
+export type EtudeId =
+  | 'chamber_balance'
+  | 'brass_discipline'
+  | 'allegro_precision'
+  | 'symphonic_architecture';
+
+export type MotifId =
+  | 'hemiola_spark'
+  | 'stopped_horn_echo'
+  | 'baroque_trill'
+  | 'contrapuntal_inversion';
+
 export type UpgradeId =
   | 'precision'
   | 'acoustics'
@@ -98,6 +110,29 @@ export interface ChairDef {
   tempoThresholdOffset: number;
 }
 
+export interface EtudeDef {
+  id: EtudeId;
+  roman: string;
+  name: string;
+  goal: string;
+  motifId: MotifId;
+}
+
+export interface MotifDef {
+  id: MotifId;
+  name: string;
+  shortName: string;
+  tag: string;
+  summary: string;
+  harmonyMult: number;
+  harmonyCapBonus: number;
+  polyrhythmCanonMult: number;
+  brassWeightMult: number;
+  celloGroundingMult: number;
+  masteryMult: number;
+  tempoThresholdOffset: number;
+}
+
 export interface UpgradeDef {
   id: UpgradeId;
   name: string;
@@ -145,6 +180,8 @@ export interface GameState {
   unlockedHalls: HallId[];
   unlockedChairs: ChairId[];
   activeChairs: ChairId[];
+  completedEtudes: EtudeId[];
+  activeMotif: MotifId | null;
   voices: Record<VoiceId, number>;
   upgrades: Record<UpgradeId, number>;
 }
@@ -156,6 +193,9 @@ export interface Metrics {
   formId: FormId;
   hallId: HallId;
   activeChairs: ChairId[];
+  completedEtudes: EtudeId[];
+  claimableEtudes: EtudeId[];
+  activeMotif: MotifId | null;
   era: EraDef;
   isEncore: boolean;
   baseRate: number;

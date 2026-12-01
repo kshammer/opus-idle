@@ -4,6 +4,10 @@ import {
   CHAIRS,
   CHAIR_ORDER,
   ERAS,
+  ETUDES,
+  ETUDE_ORDER,
+  ETUDE_PASSIVE_CAP_BONUS,
+  ETUDE_PASSIVE_MASTERY_BONUS,
   FORMS,
   FORM_ORDER,
   HALLS,
@@ -12,6 +16,8 @@ import {
   MAX_BPM,
   MIN_BPM,
   MODES,
+  MOTIFS,
+  MOTIF_ORDER,
   REWARDED_BOOST_CHUNK_SEC,
   UPGRADES,
   VOICES,
@@ -21,7 +27,9 @@ import {
 import {
   buyUpgrade,
   buyVoice,
+  canClaimEtude,
   canPremiere,
+  claimEtude,
   computeMetrics,
   createInitialState,
   deserializeState,
@@ -32,11 +40,14 @@ import {
   getVoiceCost,
   grantRewardedBoost,
   normalizeActiveChairs,
+  normalizeActiveMotif,
+  normalizeCompletedEtudes,
   normalizeUnlockedChairs,
   normalizeUnlockedForms,
   normalizeUnlockedHalls,
   premiere,
   serializeState,
+  setActiveMotif,
   setForm,
   setHall,
   setMode,
@@ -65,6 +76,8 @@ describe('Opus Simulation Engine', () => {
     expect(state.unlockedHalls).toEqual(['cedar_salon']);
     expect(state.unlockedChairs).toEqual([]);
     expect(state.activeChairs).toEqual([]);
+    expect(state.completedEtudes).toEqual([]);
+    expect(state.activeMotif).toBeNull();
     expect(state.patronUnlocked).toBe(false);
     expect(state.adBoostRemainingSec).toBe(0);
 
@@ -73,6 +86,9 @@ describe('Opus Simulation Engine', () => {
     expect(metrics.canonActive).toBe(false);
     expect(metrics.hallId).toBe('cedar_salon');
     expect(metrics.activeChairs).toEqual([]);
+    expect(metrics.completedEtudes).toEqual([]);
+    expect(metrics.claimableEtudes).toEqual([]);
+    expect(metrics.activeMotif).toBeNull();
     expect(metrics.baseRate).toBeCloseTo(1.0, 6);
     expect(metrics.clarity).toBe(1);
     expect(metrics.clarityHint).toBeNull();
@@ -995,5 +1011,328 @@ describe('Opus Simulation Engine', () => {
     expect(normalizeUnlockedChairs('not-an-array')).toEqual([]);
     expect(normalizeActiveChairs(['contrabass', 'celesta'], ['celesta'])).toEqual(['celesta']);
     expect(normalizeActiveChairs('bad', ['celesta'])).toEqual([]);
+  });
+
+  it('evaluates all 4 Conservatory Etude predicates with 100% Clarity and handles claiming & auto-activation', () => {
+    expect(ETUDE_ORDER).toEqual([
+      'chamber_balance',
+      'brass_discipline',
+      'allegro_precision',
+      'symphonic_architecture',
+    ]);
+    expect(MOTIF_ORDER).toEqual([
+      'hemiola_spark',
+      'stopped_horn_echo',
+      'baroque_trill',
+      'contrapuntal_inversion',
+    ]);
+
+    // 1. Etude I (chamber_balance): 4+ active voices with 3:2 Polyrhythm at 100% Clarity
+    const s1 = createInitialState();
+    s1.mode = 'd_dorian';
+    s1.voices.cello = 1;
+    s1.voices.violin = 1;
+    // 3 voices, missing flute -> not claimable
+    expect(computeMetrics(s1).claimableEtudes).toEqual([]);
+    expect(canClaimEtude(s1, 'chamber_balance')).toBe(false);
+
+    // Add flute -> 4 voices + polyrhythm at 100% clarity -> claimable
+    s1.voices.flute = 1;
+    expect(computeMetrics(s1).claimableEtudes).toEqual(['chamber_balance']);
+    expect(canClaimEtude(s1, 'chamber_balance')).toBe(true);
+
+    // Clarity < 100% blocks claimability
+    setTempo(s1, 110); // > 92 optimalBpm -> tempoFatigue > 0
+    expect(computeMetrics(s1).clarity).toBeLessThan(0.999);
+    expect(computeMetrics(s1).claimableEtudes).toEqual([]);
+    expect(claimEtude(s1, 'chamber_balance')).toBe(false);
+
+    // Restore 100% clarity -> claim succeeds & auto-activates hemiola_spark
+    setTempo(s1, 84);
+    expect(claimEtude(s1, 'chamber_balance')).toBe(true);
+    expect(s1.completedEtudes).toEqual(['chamber_balance']);
+    expect(s1.activeMotif).toBe('hemiola_spark');
+    expect(computeMetrics(s1).claimableEtudes).toEqual([]);
+    // Duplicate claim rejected
+    expect(claimEtude(s1, 'chamber_balance')).toBe(false);
+    // Invalid Etude ID rejected
+    // @ts-expect-error verifying runtime resilience against invalid etude id
+    expect(canClaimEtude(s1, 'bogus_etude')).toBe(false);
+    // @ts-expect-error verifying runtime resilience against invalid etude id
+    expect(claimEtude(s1, 'bogus_etude')).toBe(false);
+
+    // 2. Etude II (brass_discipline): French Horn Lv. 2+ with zero Brass Mud (100% Clarity)
+    const s2 = createInitialState();
+    s2.mode = 'd_dorian';
+    s2.voices.horn = 2; // brassWeight = 6, groundingWeight = 0.3 -> Brass Mud > 0
+    expect(computeMetrics(s2).brassMud).toBeGreaterThan(0);
+    expect(canClaimEtude(s2, 'brass_discipline')).toBe(false);
+
+    // Ground the horns with Cello + Acoustics so brassMud === 0
+    s2.voices.cello = 3; // 3 * 2.2 = 6.6 + 0.3 = 6.9 >= 6.0
+    expect(computeMetrics(s2).brassMud).toBe(0);
+    expect(computeMetrics(s2).clarity).toBe(1);
+    expect(canClaimEtude(s2, 'brass_discipline')).toBe(true);
+    expect(claimEtude(s2, 'brass_discipline')).toBe(true);
+    expect(s2.activeMotif).toBe('stopped_horn_echo');
+
+    // 3. Etude III (allegro_precision): Conduct at 112+ BPM with zero Tempo Fatigue (100% Clarity)
+    const s3 = createInitialState();
+    s3.mode = 'd_dorian';
+    setTempo(s3, 112); // optimalBpm = 92 -> fatigue > 0
+    expect(computeMetrics(s3).tempoFatigue).toBeGreaterThan(0);
+    expect(canClaimEtude(s3, 'allegro_precision')).toBe(false);
+
+    // Raise Precision Lv. 3 (+24 BPM -> optimal 116) -> 112 BPM has zero fatigue
+    s3.upgrades.precision = 3;
+    expect(computeMetrics(s3).tempoFatigue).toBe(0);
+    expect(computeMetrics(s3).clarity).toBe(1);
+    expect(canClaimEtude(s3, 'allegro_precision')).toBe(true);
+    expect(claimEtude(s3, 'allegro_precision')).toBe(true);
+    expect(s3.activeMotif).toBe('baroque_trill');
+
+    // 4. Etude IV (symphonic_architecture): All 6 voices active in an unlocked Form or Venue at 100% Clarity
+    const s4 = createInitialState();
+    s4.mode = 'd_dorian';
+    s4.voices.cello = 3;
+    s4.voices.violin = 1;
+    s4.voices.flute = 1;
+    s4.voices.horn = 1;
+    s4.voices.harp = 1;
+    // Still in default Strophic + Cedar Salon -> not claimable
+    expect(computeMetrics(s4).activeVoiceCount).toBe(6);
+    expect(canClaimEtude(s4, 'symphonic_architecture')).toBe(false);
+
+    // Switch to an unlocked Form (or Hall) at 100% clarity
+    s4.resonance = 10_000;
+    expect(unlockForm(s4, 'canon')).toBe(true);
+    expect(computeMetrics(s4).clarity).toBe(1);
+    expect(canClaimEtude(s4, 'symphonic_architecture')).toBe(true);
+    expect(claimEtude(s4, 'symphonic_architecture')).toBe(true);
+    expect(s4.activeMotif).toBe('contrapuntal_inversion');
+  });
+
+  it('applies passive Conservatory Etude bonuses even when activeMotif is null', () => {
+    const base = createInitialState();
+    base.mode = 'c_major';
+    base.voices.cello = 5;
+    base.voices.violin = 5;
+    base.voices.flute = 5;
+    base.voices.harp = 5;
+    base.upgrades.counterpoint = 8; // hits harmonyCap (3.5)
+
+    const baseMetrics = computeMetrics(base);
+    expect(baseMetrics.harmonyMult).toBeCloseTo(3.5, 6);
+
+    const withEtudes = createInitialState();
+    withEtudes.mode = 'c_major';
+    withEtudes.voices.cello = 5;
+    withEtudes.voices.violin = 5;
+    withEtudes.voices.flute = 5;
+    withEtudes.voices.harp = 5;
+    withEtudes.upgrades.counterpoint = 8;
+    withEtudes.completedEtudes = ['chamber_balance', 'brass_discipline', 'allegro_precision'];
+    withEtudes.activeMotif = null;
+
+    const passiveMetrics = computeMetrics(withEtudes);
+    expect(passiveMetrics.activeMotif).toBeNull();
+    expect(passiveMetrics.harmonyMult).toBeCloseTo(3.5 + 3 * ETUDE_PASSIVE_CAP_BONUS, 6);
+    expect(passiveMetrics.masteryPerSec).toBeCloseTo(
+      baseMetrics.masteryPerSec * (1 + 3 * ETUDE_PASSIVE_MASTERY_BONUS),
+      10
+    );
+  });
+
+  it('models all 4 Encore Motif trade-offs, clarity hints, and resPerSec invariant', () => {
+    // 1. Hemiola Spark: +15% Poly/Canon, +0.15 Cap, -2 BPM
+    const hemiolaState = createInitialState();
+    hemiolaState.mode = 'd_dorian';
+    hemiolaState.voices.cello = 1;
+    hemiolaState.voices.violin = 1;
+    hemiolaState.voices.flute = 1;
+    hemiolaState.completedEtudes = [...ETUDE_ORDER];
+    const baseHemiola = computeMetrics(hemiolaState);
+
+    expect(setActiveMotif(hemiolaState, 'hemiola_spark')).toBe(true);
+    const withHemiola = computeMetrics(hemiolaState);
+    expect(withHemiola.optimalBpm).toBe(baseHemiola.optimalBpm - 2);
+    expect(withHemiola.harmonyMult).toBeGreaterThan(baseHemiola.harmonyMult);
+    expect(withHemiola.resPerSec).toBeCloseTo(
+      withHemiola.baseRate *
+        withHemiola.harmonyMult *
+        withHemiola.tempoMult *
+        withHemiola.clarity *
+        withHemiola.eraMult *
+        withHemiola.boostMult,
+      10
+    );
+
+    // Cap check for Hemiola (+0.15 on top of 4 * 0.05 = 0.20 passive -> +0.35 over 3.5 = 3.85)
+    hemiolaState.voices.harp = 5;
+    hemiolaState.voices.cello = 5;
+    hemiolaState.voices.violin = 5;
+    hemiolaState.voices.flute = 5;
+    hemiolaState.upgrades.counterpoint = 8;
+    expect(computeMetrics(hemiolaState).harmonyMult).toBeCloseTo(
+      3.5 + 4 * ETUDE_PASSIVE_CAP_BONUS + MOTIFS.hemiola_spark.harmonyCapBonus,
+      6
+    );
+
+    // Tempo Fatigue clarityHint includes Hemiola -2 BPM tag
+    setTempo(hemiolaState, 92); // optimal is 90
+    expect(computeMetrics(hemiolaState).clarityHint).toContain('Hemiola -2 BPM');
+
+    // 2. Stopped Horn Echo: -15% Brass Weight, +6% Harmony, -2 BPM
+    const hornState = createInitialState();
+    hornState.mode = 'd_dorian';
+    hornState.voices.horn = 2; // brassWeight = 6 -> 6 * 0.85 = 5.1
+    hornState.voices.cello = 2;
+    hornState.completedEtudes = [...ETUDE_ORDER];
+    const baseHorn = computeMetrics(hornState);
+    expect(baseHorn.brassWeight).toBeCloseTo(6, 6);
+
+    expect(setActiveMotif(hornState, 'stopped_horn_echo')).toBe(true);
+    const withHorn = computeMetrics(hornState);
+    expect(withHorn.brassWeight).toBeCloseTo(6 * 0.85, 6);
+    expect(withHorn.harmonyMult).toBeCloseTo(baseHorn.harmonyMult * 1.06, 6);
+    expect(withHorn.optimalBpm).toBe(baseHorn.optimalBpm - 2);
+    expect(withHorn.resPerSec).toBeCloseTo(
+      withHorn.baseRate *
+        withHorn.harmonyMult *
+        withHorn.tempoMult *
+        withHorn.clarity *
+        withHorn.eraMult *
+        withHorn.boostMult,
+      10
+    );
+
+    // 3. Baroque Ornament: +6 BPM limit, +8% Mastery, -5% Cello Grounding
+    const trillState = createInitialState();
+    trillState.mode = 'd_dorian';
+    trillState.voices.cello = 2;
+    trillState.completedEtudes = [...ETUDE_ORDER];
+    const baseTrill = computeMetrics(trillState);
+
+    expect(setActiveMotif(trillState, 'baroque_trill')).toBe(true);
+    const withTrill = computeMetrics(trillState);
+    expect(withTrill.optimalBpm).toBe(baseTrill.optimalBpm + 6);
+    expect(withTrill.masteryPerSec).toBeCloseTo(baseTrill.masteryPerSec * 1.08, 10);
+    expect(withTrill.groundingWeight).toBeCloseTo(0.3 + 2 * 2.2 * 0.95, 6);
+    expect(withTrill.resPerSec).toBeCloseTo(
+      withTrill.baseRate *
+        withTrill.harmonyMult *
+        withTrill.tempoMult *
+        withTrill.clarity *
+        withTrill.eraMult *
+        withTrill.boostMult,
+      10
+    );
+
+    // 4. Contrapuntal Inversion: +10% Harmony, +0.25 Cap, +10% Mastery, -4 BPM
+    const mirrorState = createInitialState();
+    mirrorState.mode = 'd_dorian';
+    mirrorState.voices.cello = 1;
+    mirrorState.voices.violin = 1;
+    mirrorState.completedEtudes = [...ETUDE_ORDER];
+    const baseMirror = computeMetrics(mirrorState);
+
+    expect(setActiveMotif(mirrorState, 'contrapuntal_inversion')).toBe(true);
+    const withMirror = computeMetrics(mirrorState);
+    expect(withMirror.harmonyMult).toBeCloseTo(baseMirror.harmonyMult * 1.1, 6);
+    expect(withMirror.masteryPerSec).toBeCloseTo(baseMirror.masteryPerSec * 1.1, 10);
+    expect(withMirror.optimalBpm).toBe(baseMirror.optimalBpm - 4);
+    expect(withMirror.resPerSec).toBeCloseTo(
+      withMirror.baseRate *
+        withMirror.harmonyMult *
+        withMirror.tempoMult *
+        withMirror.clarity *
+        withMirror.eraMult *
+        withMirror.boostMult,
+      10
+    );
+
+    setTempo(mirrorState, 90);
+    expect(computeMetrics(mirrorState).clarityHint).toContain('Mirror -4 BPM');
+
+    // Uncompleted motif cannot be activated; null clears activeMotif
+    const partialState = createInitialState();
+    partialState.completedEtudes = ['chamber_balance'];
+    expect(setActiveMotif(partialState, 'baroque_trill')).toBe(false);
+    expect(setActiveMotif(partialState, 'hemiola_spark')).toBe(true);
+    expect(partialState.activeMotif).toBe('hemiola_spark');
+    expect(setActiveMotif(partialState, null)).toBe(true);
+    expect(partialState.activeMotif).toBeNull();
+  });
+
+  it('persists Etudes and activeMotif across Premiere with zero phantom penalty from standby chairs', () => {
+    const state = createInitialState();
+    state.resonance = 100_000;
+    state.voices.cello = 1;
+    state.voices.flute = 1;
+    state.voices.harp = 1;
+    // Unlock all 3 Principal Chairs (Contrabass -4 BPM, Clarinet -8% Mastery, Celesta -4 BPM)
+    expect(unlockChair(state, 'contrabass')).toBe(true);
+    expect(unlockChair(state, 'clarinet')).toBe(true);
+    expect(unlockChair(state, 'celesta')).toBe(true);
+
+    // Complete Etude I & activate Hemiola Spark (-2 BPM)
+    expect(claimEtude(state, 'chamber_balance')).toBe(true);
+    expect(state.activeMotif).toBe('hemiola_spark');
+
+    state.mastery = 100;
+    const res = premiere(state);
+    expect(res).not.toBeNull();
+
+    // Etudes & Motif persist across Premiere
+    expect(state.completedEtudes).toEqual(['chamber_balance']);
+    expect(state.activeMotif).toBe('hemiola_spark');
+
+    // Chairs remain in standby (voices reset to 0) and impose ZERO phantom penalty on optimalBpm / masteryPerSec
+    expect(state.activeChairs).toEqual(['contrabass', 'clarinet', 'celesta']);
+    const afterPremiere = computeMetrics(state);
+    expect(afterPremiere.activeChairs).toEqual([]);
+    // Era I (tempoThresholdBonus=0), Metronome Lv1, no upgrades, active Hemiola (-2 BPM), zero Contrabass/Celesta penalty: 92 - 2 = 90
+    expect(afterPremiere.optimalBpm).toBe(90);
+
+    // Compare against a clean state with same Era I + Etude I + Hemiola Spark (no standby chairs)
+    const cleanRef = createInitialState();
+    cleanRef.eraIndex = state.eraIndex;
+    cleanRef.completedEtudes = ['chamber_balance'];
+    cleanRef.activeMotif = 'hemiola_spark';
+    const cleanMetrics = computeMetrics(cleanRef);
+    expect(afterPremiere.optimalBpm).toBe(cleanMetrics.optimalBpm);
+    expect(afterPremiere.masteryPerSec).toBeCloseTo(cleanMetrics.masteryPerSec, 12);
+    expect(ETUDES.chamber_balance.motifId).toBe('hemiola_spark');
+  });
+
+  it('migrates legacy saves without Etude fields and sanitizes dirty Etude/Motif JSON', () => {
+    const legacy = JSON.stringify({
+      schemaVersion: 1,
+      lastSavedAt: 12345,
+      resonance: 500,
+      mode: 'c_major',
+    });
+    const migrated = deserializeState(legacy, 20000);
+    expect(migrated.completedEtudes).toEqual([]);
+    expect(migrated.activeMotif).toBeNull();
+
+    const dirty = JSON.stringify({
+      completedEtudes: ['bogus', 99, 'allegro_precision', 'chamber_balance', 'allegro_precision'],
+      activeMotif: 'contrapuntal_inversion', // not earned yet -> sanitized to null
+    });
+    const sanitized = deserializeState(dirty, 20000);
+    expect(sanitized.completedEtudes).toEqual(['chamber_balance', 'allegro_precision']);
+    expect(sanitized.activeMotif).toBeNull();
+
+    // Valid earned motif survives round-trip serialization
+    sanitized.activeMotif = 'baroque_trill';
+    const roundTrip = deserializeState(serializeState(sanitized, 25000), 25000);
+    expect(roundTrip.completedEtudes).toEqual(['chamber_balance', 'allegro_precision']);
+    expect(roundTrip.activeMotif).toBe('baroque_trill');
+
+    expect(normalizeCompletedEtudes('bad')).toEqual([]);
+    expect(normalizeActiveMotif('baroque_trill', ['allegro_precision'])).toBe('baroque_trill');
+    expect(normalizeActiveMotif('baroque_trill', ['chamber_balance'])).toBeNull();
+    expect(normalizeActiveMotif(123, ['chamber_balance'])).toBeNull();
   });
 });

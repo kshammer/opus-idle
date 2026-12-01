@@ -248,6 +248,7 @@
                 type="button"
                 role="switch"
                 aria-checked={chairActivePref}
+                aria-label={`Toggle ${chair.name}`}
                 class="btn btn-sm chair-switch tabular"
                 class:active={chairActivePref && level >= 1}
                 class:standby-on={chairActivePref && level === 0}
