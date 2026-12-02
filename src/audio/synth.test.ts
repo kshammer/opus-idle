@@ -1,11 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FORM_ORDER, HALLS, PIECE_ORDER } from '../engine/data';
+import { FORM_ORDER, HALLS, PIECES, PIECE_ORDER } from '../engine/data';
 import { createInitialState } from '../engine/sim';
 import {
+  getPiecePianoEvent,
   getPieceSectionLabel,
   getPieceStepCount,
   getPieceVoiceSteps,
 } from './repertoire';
+import {
+  SAMPLE_INSTRUMENT_IDS,
+  type SampleManifest,
+  computePlaybackRate,
+  createOrchestraSampler,
+  selectNearestZone,
+} from './sampler';
 import {
   createOrchestraSynth,
   getActiveArticulation,
@@ -13,14 +21,24 @@ import {
   isMotifEngaged,
 } from './synth';
 
-function createMockAudioContext(options: { includeSpatial?: boolean } = {}) {
+function createMockAudioContext(options: { includeSpatial?: boolean; includeSampler?: boolean } = {}) {
   const includeSpatial = options.includeSpatial ?? true;
+  const includeSampler = options.includeSampler ?? false;
 
   const createdOscillators: Array<{
     type: OscillatorType;
     freq: number;
     started: boolean;
     stopped: boolean;
+  }> = [];
+
+  const createdBufferSources: Array<{
+    buffer: AudioBuffer | null;
+    playbackRate: number;
+    loop: boolean;
+    started: boolean;
+    stopped: boolean;
+    node: MockBufferSourceNode;
   }> = [];
 
   class MockAudioParam {
@@ -105,6 +123,47 @@ function createMockAudioContext(options: { includeSpatial?: boolean } = {}) {
     });
   }
 
+  class MockBufferSourceNode extends MockNode {
+    buffer: AudioBuffer | null = null;
+    loop = false;
+    playbackRate = new MockAudioParam();
+    onended: (() => void) | null = null;
+    private record: {
+      buffer: AudioBuffer | null;
+      playbackRate: number;
+      loop: boolean;
+      started: boolean;
+      stopped: boolean;
+      node: MockBufferSourceNode;
+    };
+
+    constructor() {
+      super();
+      this.playbackRate.value = 1;
+      this.record = {
+        buffer: null,
+        playbackRate: 1,
+        loop: false,
+        started: false,
+        stopped: false,
+        node: this,
+      };
+      createdBufferSources.push(this.record);
+    }
+
+    start = vi.fn(() => {
+      this.record.buffer = this.buffer;
+      this.record.playbackRate = this.playbackRate.value;
+      this.record.loop = this.loop;
+      this.record.started = true;
+    });
+
+    stop = vi.fn(() => {
+      this.record.stopped = true;
+      this.onended?.();
+    });
+  }
+
   class MockAudioContext {
     state: AudioContextState = 'suspended';
     currentTime = 1.0;
@@ -122,6 +181,8 @@ function createMockAudioContext(options: { includeSpatial?: boolean } = {}) {
     });
     createDynamicsCompressor = vi.fn(() => new MockCompressorNode());
     createOscillator = vi.fn(() => new MockOscillatorNode());
+    createBufferSource?: () => MockBufferSourceNode;
+    decodeAudioData?: (data: ArrayBuffer) => Promise<AudioBuffer>;
     createStereoPanner?: () => MockStereoPannerNode;
     createDelay?: (maxDelayTime?: number) => MockDelayNode;
 
@@ -136,6 +197,19 @@ function createMockAudioContext(options: { includeSpatial?: boolean } = {}) {
           const node = new MockDelayNode(maxDelayTime);
           createdDelays.push(node);
           return node;
+        });
+      }
+      if (includeSampler) {
+        this.createBufferSource = vi.fn(() => new MockBufferSourceNode());
+        this.decodeAudioData = vi.fn(async (buf: ArrayBuffer) => {
+          const tag = new TextDecoder().decode(new Uint8Array(buf));
+          return {
+            duration: 2.3,
+            length: 44100 * 2.3,
+            numberOfChannels: 1,
+            sampleRate: 44100,
+            __tag: tag,
+          } as unknown as AudioBuffer;
         });
       }
     }
@@ -153,6 +227,7 @@ function createMockAudioContext(options: { includeSpatial?: boolean } = {}) {
     MockAudioContext,
     createdOscillators,
     createdOscNodes,
+    createdBufferSources,
     createdGains,
     createdFilters,
     createdPanners,
@@ -160,7 +235,247 @@ function createMockAudioContext(options: { includeSpatial?: boolean } = {}) {
   };
 }
 
-describe('Orchestra Synthesizer', () => {
+function buildTestManifest(): SampleManifest {
+  return {
+    piano: [
+      { file: 'piano_c3.mp3', rootMidi: 48, loopStartSec: 0, loopEndSec: 0, isLooping: false },
+      { file: 'piano_c4.mp3', rootMidi: 60, loopStartSec: 0, loopEndSec: 0, isLooping: false },
+      { file: 'piano_c5.mp3', rootMidi: 72, loopStartSec: 0, loopEndSec: 0, isLooping: false },
+    ],
+    cello: [
+      { file: 'cello_c3.mp3', rootMidi: 48, loopStartSec: 0.1, loopEndSec: 2.1, isLooping: true },
+      { file: 'cello_d4.mp3', rootMidi: 62, loopStartSec: 0.1, loopEndSec: 2.1, isLooping: true },
+    ],
+    violin: [
+      { file: 'violin_g4.mp3', rootMidi: 67, loopStartSec: 0.1, loopEndSec: 2.0, isLooping: true },
+      { file: 'violin_e5.mp3', rootMidi: 76, loopStartSec: 0.1, loopEndSec: 2.0, isLooping: true },
+    ],
+    pizzicato: [
+      { file: 'pizzicato_c4.mp3', rootMidi: 60, loopStartSec: 0, loopEndSec: 0, isLooping: false },
+      { file: 'pizzicato_c5.mp3', rootMidi: 72, loopStartSec: 0, loopEndSec: 0, isLooping: false },
+    ],
+    contrabass: [
+      { file: 'contrabass_d2.mp3', rootMidi: 38, loopStartSec: 0.1, loopEndSec: 2.1, isLooping: true },
+      { file: 'contrabass_c3.mp3', rootMidi: 48, loopStartSec: 0.1, loopEndSec: 2.1, isLooping: true },
+    ],
+    flute: [
+      { file: 'flute_c5.mp3', rootMidi: 72, loopStartSec: 0.1, loopEndSec: 2.0, isLooping: true },
+      { file: 'flute_g5.mp3', rootMidi: 79, loopStartSec: 0.1, loopEndSec: 2.0, isLooping: true },
+    ],
+    clarinet: [
+      { file: 'clarinet_c4.mp3', rootMidi: 60, loopStartSec: 0.1, loopEndSec: 2.0, isLooping: true },
+      { file: 'clarinet_c5.mp3', rootMidi: 72, loopStartSec: 0.1, loopEndSec: 2.0, isLooping: true },
+    ],
+    horn: [
+      { file: 'horn_f3.mp3', rootMidi: 53, loopStartSec: 0.1, loopEndSec: 2.1, isLooping: true },
+      { file: 'horn_c4.mp3', rootMidi: 60, loopStartSec: 0.1, loopEndSec: 2.1, isLooping: true },
+    ],
+    harp: [
+      { file: 'harp_c4.mp3', rootMidi: 60, loopStartSec: 0, loopEndSec: 0, isLooping: false },
+      { file: 'harp_c5.mp3', rootMidi: 72, loopStartSec: 0, loopEndSec: 0, isLooping: false },
+    ],
+    celesta: [
+      { file: 'celesta_c5.mp3', rootMidi: 72, loopStartSec: 0, loopEndSec: 0, isLooping: false },
+      { file: 'celesta_c6.mp3', rootMidi: 84, loopStartSec: 0, loopEndSec: 0, isLooping: false },
+    ],
+    timpani: [
+      { file: 'timpani_c3.mp3', rootMidi: 48, loopStartSec: 0, loopEndSec: 0, isLooping: false },
+    ],
+    woodblock: [
+      { file: 'woodblock_c5.mp3', rootMidi: 72, loopStartSec: 0, loopEndSec: 0, isLooping: false },
+    ],
+  };
+}
+
+function stubSampleFetch(manifest: SampleManifest) {
+  const fetchMock = vi.fn(async (input: string | URL) => {
+    const url = String(input);
+    if (url.endsWith('/manifest.json')) {
+      return {
+        ok: true,
+        json: async () => manifest,
+      };
+    }
+    const file = url.split('/').pop() ?? 'sample.mp3';
+    const bytes = new TextEncoder().encode(file);
+    return {
+      ok: true,
+      arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    };
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return fetchMock;
+}
+
+describe('Orchestra Sampler', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('selects nearest register zone and computes exact equal-temperament playbackRate', () => {
+    const pianoZones = [
+      { file: 'piano_c3.mp3', rootMidi: 48 },
+      { file: 'piano_c4.mp3', rootMidi: 60 },
+      { file: 'piano_c5.mp3', rootMidi: 72 },
+    ];
+
+    expect(selectNearestZone([], 60)).toBeNull();
+    expect(selectNearestZone(pianoZones, 42)?.file).toBe('piano_c3.mp3');
+    expect(selectNearestZone(pianoZones, 53)?.file).toBe('piano_c3.mp3');
+    // Tie at midpoint (54 is 6st from 48 and 6st from 60) prefers higher rootMidi (60) for warmer down-pitching
+    expect(selectNearestZone(pianoZones, 54)?.file).toBe('piano_c4.mp3');
+    expect(selectNearestZone(pianoZones, 64)?.file).toBe('piano_c4.mp3');
+    expect(selectNearestZone(pianoZones, 76)?.file).toBe('piano_c5.mp3');
+
+    // Exact 2^((targetMidi - rootMidi) / 12) math
+    expect(computePlaybackRate(60, 60)).toBeCloseTo(1.0, 10);
+    expect(computePlaybackRate(72, 60)).toBeCloseTo(2.0, 10);
+    expect(computePlaybackRate(48, 60)).toBeCloseTo(0.5, 10);
+    expect(computePlaybackRate(67, 60)).toBeCloseTo(Math.pow(2, 7 / 12), 10);
+    expect(computePlaybackRate(64, 67)).toBeCloseTo(Math.pow(2, -3 / 12), 10);
+
+    // Clamping & non-finite guards
+    expect(computePlaybackRate(120, 48)).toBe(4.0);
+    expect(computePlaybackRate(0, 84)).toBe(0.125);
+    expect(computePlaybackRate(NaN, 60)).toBe(1.0);
+    expect(computePlaybackRate(60, Infinity)).toBe(1.0);
+  });
+
+  it('lazily loads manifest + MP3 buffers, routes AudioBufferSourceNodes cleanly, uses real pizzicato samples, and leaks zero nodes', async () => {
+    const manifest = buildTestManifest();
+    const fetchMock = stubSampleFetch(manifest);
+    const {
+      MockAudioContext,
+      createdOscillators,
+      createdBufferSources,
+      createdGains,
+      createdFilters,
+      createdPanners,
+    } = createMockAudioContext({ includeSpatial: true, includeSampler: true });
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    const statuses: string[] = [];
+    const sampler = createOrchestraSampler({ baseUrl: './samples' });
+    sampler.onStatusChange((s) => statuses.push(s));
+
+    const synth = createOrchestraSynth({ sampler });
+    expect(synth.getSampleStatus()).toBe('idle');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Enable -> lazily loads manifest + decodes all 12 instruments
+    await synth.setEnabled(true);
+    // Wait for background sample decoding to settle
+    await vi.waitFor(() => {
+      expect(synth.getSampleStatus()).toBe('ready');
+    });
+    expect(statuses).toEqual(['loading', 'ready']);
+    for (const inst of SAMPLE_INSTRUMENT_IDS) {
+      expect(sampler.getZone(inst, 60)).not.toBeNull();
+    }
+
+    const baseBusGains = createdGains.length;
+    const baseBusFilters = createdFilters.length;
+    const baseBusPanners = createdPanners.length;
+
+    // 1. Trigger Bach Prelude step 0 with full orchestra + all 3 chairs in Stone Vault (stereoWidth 1.0)
+    const state = createInitialState();
+    state.hall = 'stone_vault';
+    state.voices = {
+      metronome: 1,
+      cello: 1,
+      violin: 1,
+      flute: 1,
+      horn: 1,
+      harp: 1,
+    };
+    state.unlockedChairs = ['contrabass', 'clarinet', 'celesta'];
+    state.activeChairs = ['contrabass', 'clarinet', 'celesta'];
+
+    synth.triggerStep(0, 0, state);
+    // Zero fallback oscillators used when samples are decoded!
+    expect(createdOscillators).toHaveLength(0);
+    // Piano(1) + Woodblock(1) + Cello(1) + Contrabass(1) + Violin(1) + Flute(1) + Clarinet(1) + Horn(1) + Timpani(1) = 9 sampled voices!
+    expect(createdBufferSources).toHaveLength(9);
+
+    const tags = createdBufferSources.map(
+      (s) => (s.buffer as unknown as { __tag: string }).__tag
+    );
+    expect(tags).toEqual([
+      'piano_c4.mp3',      // MIDI 60 -> root 60
+      'woodblock_c5.mp3',  // MIDI 76 -> root 72
+      'cello_c3.mp3',      // MIDI 48 -> root 48
+      'contrabass_d2.mp3', // MIDI 36 -> root 38
+      'violin_e5.mp3',     // MIDI 76 -> root 76
+      'flute_g5.mp3',      // MIDI 79 -> root 79
+      'clarinet_c5.mp3',   // MIDI 67 -> root 72
+      'horn_f3.mp3',       // MIDI 55 -> root 53
+      'timpani_c3.mp3',    // MIDI 48 -> root 48
+    ]);
+
+    // Verify exact playbackRate math on sampled sources
+    expect(createdBufferSources[0].playbackRate).toBeCloseTo(1.0, 10); // C4 on C4
+    expect(createdBufferSources[1].playbackRate).toBeCloseTo(Math.pow(2, 4 / 12), 10); // E5 on C5
+    expect(createdBufferSources[3].playbackRate).toBeCloseTo(Math.pow(2, -2 / 12), 10); // C2 on D2
+    expect(createdBufferSources[7].playbackRate).toBeCloseTo(Math.pow(2, 2 / 12), 10); // G3 on F3
+
+    // Verify Harp + Celesta on step 1
+    const beforeHarp = createdBufferSources.length;
+    synth.triggerStep(1, 0, state);
+    const harpTags = createdBufferSources
+      .slice(beforeHarp)
+      .map((s) => (s.buffer as unknown as { __tag: string }).__tag);
+    expect(harpTags).toEqual(['piano_c4.mp3', 'harp_c5.mp3', 'celesta_c6.mp3']);
+
+    // 2. Pizzicato articulation switches Cello & Violin to REAL recorded 'pizzicato' string samples!
+    const beforePizz = createdBufferSources.length;
+    state.articulation = 'pizzicato';
+    state.voices = { metronome: 0, cello: 1, violin: 1, flute: 0, horn: 0, harp: 0 };
+    state.activeChairs = [];
+    synth.triggerStep(0, 0, state);
+    const pizzTags = createdBufferSources
+      .slice(beforePizz)
+      .map((s) => (s.buffer as unknown as { __tag: string }).__tag);
+    expect(pizzTags).toEqual(['piano_c4.mp3', 'pizzicato_c4.mp3', 'pizzicato_c5.mp3']);
+
+    // 3. Con Sordino applies warm muted lowpass filter on sampled strings
+    const beforeSordFilters = createdFilters.length;
+    state.articulation = 'con_sordino';
+    synth.triggerStep(0, 0, state);
+    const sordFilters = createdFilters.slice(beforeSordFilters);
+    // Piano (1500 Hz), Cello (1100 Hz), Violin (1550 Hz)
+    expect(sordFilters[1].frequency.value).toBeLessThanOrEqual(1200);
+    expect(sordFilters[2].frequency.value).toBeLessThanOrEqual(1600);
+
+    // 4. Zero leaked nodes: every per-note AudioBufferSourceNode, filter, gain env, and panner disconnected on end
+    for (const rec of createdBufferSources) {
+      expect(rec.started).toBe(true);
+      expect(rec.stopped).toBe(true);
+      expect(rec.node.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const g of createdGains.slice(baseBusGains)) {
+      expect(g.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const f of createdFilters.slice(baseBusFilters)) {
+      expect(f.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const p of createdPanners.slice(baseBusPanners)) {
+      expect(p.disconnect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('falls back cleanly when fetch or manifest fails', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false })));
+    const { MockAudioContext } = createMockAudioContext({ includeSampler: true });
+    const ctx = new MockAudioContext() as unknown as AudioContext;
+    const sampler = createOrchestraSampler();
+    const ok = await sampler.load(ctx);
+    expect(ok).toBe(false);
+    expect(sampler.getStatus()).toBe('fallback');
+    expect(sampler.isReady()).toBe(false);
+  });
+});
+
+describe('Orchestra Synthesizer (Oscillator Fallback & Repertoire Contracts)', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -180,7 +495,7 @@ describe('Orchestra Synthesizer', () => {
     await expect(synth.resume()).resolves.toBeUndefined();
   });
 
-  it('triggers voice oscillators across steps and supports premiere chord & suspend/resume', async () => {
+  it('triggers voice oscillators across steps and supports premiere chord & suspend/resume in Node fallback', async () => {
     const { MockAudioContext, createdOscillators } = createMockAudioContext();
     vi.stubGlobal('window', { AudioContext: MockAudioContext });
 
@@ -200,19 +515,19 @@ describe('Orchestra Synthesizer', () => {
     await synth.setEnabled(true);
     expect(synth.isEnabled()).toBe(true);
 
-    // Step 0 triggers metronome, cello (2 osc), violin, flute, horn
+    // Step 0 triggers piano, metronome, cello (2 osc), violin, flute, horn
     synth.triggerStep(0, 0, state);
-    expect(createdOscillators.length).toBeGreaterThanOrEqual(5);
+    expect(createdOscillators.length).toBeGreaterThanOrEqual(6);
 
     const beforeHarpCount = createdOscillators.length;
-    // Step 1 triggers harp offbeat
+    // Step 1 triggers piano + harp offbeat
     synth.triggerStep(1, 0, state);
-    expect(createdOscillators.length).toBe(beforeHarpCount + 1);
+    expect(createdOscillators.length).toBe(beforeHarpCount + 2);
 
-    // Step 6 triggers violin + flute polyrhythm accent
+    // Step 6 triggers piano + violin + flute polyrhythm accent
     const beforeStep6 = createdOscillators.length;
     synth.triggerStep(6, 0, state);
-    expect(createdOscillators.length).toBe(beforeStep6 + 2);
+    expect(createdOscillators.length).toBe(beforeStep6 + 3);
 
     // Premiere chord triggers 5 arpeggiated tones
     const beforeChord = createdOscillators.length;
@@ -292,7 +607,6 @@ describe('Orchestra Synthesizer', () => {
     expect(createdPanners).toHaveLength(4);
     expect(createdPanners.map((p) => p.pan.value)).toEqual([-0.65, 0.65, -0.38, 0.38]);
 
-    // Find reverbSend (initial gain = 0.14) and reverbDamping (Q = 0.5)
     const reverbSend = createdGains.find((g) => Math.abs(g.gain.value - 0.14) < 1e-6);
     const reverbDamping = createdFilters.find((f) => Math.abs(f.Q.value - 0.5) < 1e-6);
     expect(reverbSend).toBeDefined();
@@ -319,7 +633,7 @@ describe('Orchestra Synthesizer', () => {
       );
     }
 
-    // Trigger step 0 with all voices in Cedar Salon (width 0.75) vs Stone Vault (width 1.0)
+    // Trigger step 0 with all voices in Cedar Salon (width 0.75)
     const state = createInitialState();
     state.voices.cello = 1;
     state.voices.violin = 1;
@@ -329,14 +643,15 @@ describe('Orchestra Synthesizer', () => {
 
     const panCountBeforeCedar = createdPanners.length;
     synth.triggerStep(0, 0, state);
-    // Metronome (0), Cello x2 (+0.50 * 0.75), Violin (-0.52 * 0.75), Flute (-0.22 * 0.75), Horn (+0.32 * 0.75)
+    // Piano (-0.12), Metronome (0), Cello x2 (+0.50), Violin (-0.52), Flute (-0.22), Horn (+0.32) — all * 0.75
     const cedarNotePans = createdPanners.slice(panCountBeforeCedar).map((p) => p.pan.value);
-    expect(cedarNotePans).toHaveLength(6);
-    expect(cedarNotePans[0]).toBeCloseTo(0, 6);
-    expect(cedarNotePans[1]).toBeCloseTo(0.5 * 0.75, 6);
-    expect(cedarNotePans[3]).toBeCloseTo(-0.52 * 0.75, 6);
-    expect(cedarNotePans[4]).toBeCloseTo(-0.22 * 0.75, 6);
-    expect(cedarNotePans[5]).toBeCloseTo(0.32 * 0.75, 6);
+    expect(cedarNotePans).toHaveLength(7);
+    expect(cedarNotePans[0]).toBeCloseTo(-0.12 * 0.75, 6);
+    expect(cedarNotePans[1]).toBeCloseTo(0, 6);
+    expect(cedarNotePans[2]).toBeCloseTo(0.5 * 0.75, 6);
+    expect(cedarNotePans[4]).toBeCloseTo(-0.52 * 0.75, 6);
+    expect(cedarNotePans[5]).toBeCloseTo(-0.22 * 0.75, 6);
+    expect(cedarNotePans[6]).toBeCloseTo(0.32 * 0.75, 6);
 
     // Premiere chord spreads 5 notes across [-0.4, -0.2, 0, 0.2, 0.4] * stereoWidth and syncs hall
     const panCountBeforeChord = createdPanners.length;
@@ -370,7 +685,7 @@ describe('Orchestra Synthesizer', () => {
     state.voices.violin = 1;
     expect(() => synth.triggerStep(0, 0, state)).not.toThrow();
     expect(() => synth.playPremiereChord('c_major', 'stone_vault')).not.toThrow();
-    expect(createdOscillators.length).toBe(7); // 1 metronome + 1 violin + 5 chord notes
+    expect(createdOscillators.length).toBe(8); // 1 piano + 1 metronome + 1 violin + 5 chord notes
   });
 
   it('plays Imitative Canon with Flute entering at step 4 an octave above Violin step 0', async () => {
@@ -382,7 +697,7 @@ describe('Orchestra Synthesizer', () => {
 
     const state = createInitialState();
     state.form = 'canon';
-    state.voices.metronome = 0; // isolate violin & flute (remember synth checks (voices.metronome ?? 0) >= 1)
+    state.voices.metronome = 0;
     state.voices.violin = 1;
     state.voices.flute = 1;
 
@@ -405,7 +720,7 @@ describe('Orchestra Synthesizer', () => {
     state.voices.harp = 1;
     const beforeStep1 = createdOscillators.length;
     synth.triggerStep(1, 0, state);
-    expect(createdOscillators).toHaveLength(beforeStep1); // silent on strophic step 1
+    expect(createdOscillators).toHaveLength(beforeStep1);
     synth.triggerStep(3, 0, state);
     expect(createdOscillators).toHaveLength(beforeStep1 + 1);
   });
@@ -417,7 +732,6 @@ describe('Orchestra Synthesizer', () => {
     const synth = createOrchestraSynth();
     await synth.setEnabled(true);
 
-    // 1. Descending tonic-anchored Cello ground bass on [0, 4, 8, 12], even in Era II (measure 1 chordRoot != 0)
     const bassState = createInitialState();
     bassState.form = 'passacaglia';
     bassState.eraIndex = 1;
@@ -429,16 +743,14 @@ describe('Orchestra Synthesizer', () => {
       const before = createdOscillators.length;
       synth.triggerStep(step, 1, bassState);
       const added = createdOscillators.slice(before);
-      expect(added).toHaveLength(2); // triangle + sine layer
+      expect(added).toHaveLength(2);
       bassFreqs.push(added[0].freq);
     }
-    // Strictly descending across the bar and anchored at C3 (MIDI 48 = 130.81Hz)
     expect(bassFreqs[0]).toBeCloseTo(440 * Math.pow(2, (48 - 69) / 12), 4);
     expect(bassFreqs[0]).toBeGreaterThan(bassFreqs[1]);
     expect(bassFreqs[1]).toBeGreaterThan(bassFreqs[2]);
     expect(bassFreqs[2]).toBeGreaterThan(bassFreqs[3]);
 
-    // 2. Violin evolves across bars 0..3 (2 notes -> 4 notes -> 8 notes -> 8 syncopated notes)
     const violinState = createInitialState();
     violinState.form = 'passacaglia';
     violinState.voices.metronome = 0;
@@ -485,11 +797,8 @@ describe('Orchestra Synthesizer', () => {
     const m1Steps = collectTriggeredSteps(1);
     const m2Steps = collectTriggeredSteps(2);
 
-    // Measure 0: Flute [0,3,6,10,12] + Harp [1,5,9,13] + Horn [0]
     expect(m0Steps).toEqual([0, 1, 3, 5, 6, 9, 10, 12, 13]);
-    // Measure 1: Flute [1,4,7,11,13] + Harp [3,7,11,15] + Horn [8]
     expect(m1Steps).toEqual([1, 3, 4, 7, 8, 11, 13, 15]);
-    // Measure 2 shifts further
     expect(m2Steps).not.toEqual(m0Steps);
     expect(m2Steps).not.toEqual(m1Steps);
   });
@@ -501,22 +810,22 @@ describe('Orchestra Synthesizer', () => {
     const synth = createOrchestraSynth();
     await synth.setEnabled(true);
 
-    // 1. Contrabass 16' on Cello step 0 (Strophic and Minimalist Phase)
+    // 1. Contrabass 16' on Cello step 0
     const bassState = createInitialState();
     bassState.voices.metronome = 0;
     bassState.voices.cello = 1;
 
-    // Locked / inactive -> 2 cello oscillators only (triangle + sine)
+    // Locked / inactive -> 1 piano + 2 cello oscillators (triangle + sine)
     synth.triggerStep(0, 0, bassState);
-    expect(createdOscillators).toHaveLength(2);
-    const celloFreq = createdOscillators[0].freq;
+    expect(createdOscillators).toHaveLength(3);
+    const celloFreq = createdOscillators[1].freq;
 
-    // Unlocked but inactive -> still 2 oscillators
+    // Unlocked but inactive -> still 3 oscillators
     bassState.unlockedChairs = ['contrabass'];
     bassState.activeChairs = [];
     expect(isChairEngaged(bassState, 'contrabass')).toBe(false);
     synth.triggerStep(0, 0, bassState);
-    expect(createdOscillators).toHaveLength(4);
+    expect(createdOscillators).toHaveLength(6);
 
     // Engaged -> adds sawtooth sub-octave + sine sub-anchor at celloFreq / 2
     bassState.activeChairs = ['contrabass'];
@@ -524,13 +833,13 @@ describe('Orchestra Synthesizer', () => {
     const beforeBass = createdOscillators.length;
     synth.triggerStep(0, 0, bassState);
     const bassAdded = createdOscillators.slice(beforeBass);
-    expect(bassAdded).toHaveLength(4);
-    expect(bassAdded[2].type).toBe('sawtooth');
-    expect(bassAdded[2].freq).toBeCloseTo(celloFreq / 2, 6);
-    expect(bassAdded[3].type).toBe('sine');
+    expect(bassAdded).toHaveLength(5); // piano(1) + cello(2) + contrabass(2)
+    expect(bassAdded[3].type).toBe('sawtooth');
     expect(bassAdded[3].freq).toBeCloseTo(celloFreq / 2, 6);
+    expect(bassAdded[4].type).toBe('sine');
+    expect(bassAdded[4].freq).toBeCloseTo(celloFreq / 2, 6);
 
-    // Minimalist Phase Cello also layers Contrabass
+    // Minimalist Phase Cello also layers Contrabass (legacy form mode has no piano)
     bassState.form = 'minimalist_phase';
     const beforePhaseBass = createdOscillators.length;
     synth.triggerStep(3, 0, bassState);
@@ -548,19 +857,19 @@ describe('Orchestra Synthesizer', () => {
     const beforeFluteOnly = createdOscillators.length;
     synth.triggerStep(0, 0, reedState);
     const fluteOnlyOscs = createdOscillators.slice(beforeFluteOnly);
-    expect(fluteOnlyOscs).toHaveLength(1);
-    const fluteFreq = fluteOnlyOscs[0].freq;
+    expect(fluteOnlyOscs).toHaveLength(2); // piano + flute
+    const fluteFreq = fluteOnlyOscs[1].freq;
 
     reedState.activeChairs = ['clarinet'];
     expect(isChairEngaged(reedState, 'clarinet')).toBe(true);
     const beforeClarinet = createdOscillators.length;
     synth.triggerStep(0, 0, reedState);
     const clarinetAdded = createdOscillators.slice(beforeClarinet);
-    expect(clarinetAdded).toHaveLength(3);
-    expect(clarinetAdded[1].type).toBe('square');
-    expect(clarinetAdded[1].freq).toBeCloseTo(fluteFreq / 2, 6);
-    expect(clarinetAdded[2].type).toBe('triangle');
+    expect(clarinetAdded).toHaveLength(4); // piano + flute + clarinet(square+triangle)
+    expect(clarinetAdded[2].type).toBe('square');
     expect(clarinetAdded[2].freq).toBeCloseTo(fluteFreq / 2, 6);
+    expect(clarinetAdded[3].type).toBe('triangle');
+    expect(clarinetAdded[3].freq).toBeCloseTo(fluteFreq / 2, 6);
 
     // 3. Celesta Bell-Plate on Harp step 1: triangle fundamental + 2.756x sine overtone
     const celestaState = createInitialState();
@@ -573,14 +882,14 @@ describe('Orchestra Synthesizer', () => {
     const beforeCelesta = createdOscillators.length;
     synth.triggerStep(1, 0, celestaState);
     const celestaAdded = createdOscillators.slice(beforeCelesta);
-    expect(celestaAdded).toHaveLength(3);
-    const harpFreq = celestaAdded[0].freq;
-    expect(celestaAdded[1].type).toBe('triangle');
-    expect(celestaAdded[1].freq).toBeCloseTo(harpFreq, 6);
-    expect(celestaAdded[2].type).toBe('sine');
-    expect(celestaAdded[2].freq).toBeCloseTo(harpFreq * 2.756, 6);
+    expect(celestaAdded).toHaveLength(4); // piano + harp + celesta(2)
+    const harpFreq = celestaAdded[1].freq;
+    expect(celestaAdded[2].type).toBe('triangle');
+    expect(celestaAdded[2].freq).toBeCloseTo(harpFreq, 6);
+    expect(celestaAdded[3].type).toBe('sine');
+    expect(celestaAdded[3].freq).toBeCloseTo(harpFreq * 2.756, 6);
 
-    // 4. Zero extra oscillators when unlocked & active in state, but parent voice Lv === 0
+    // 4. Zero oscillators when ALL voices including metronome are Lv === 0
     const standbyState = createInitialState();
     standbyState.voices.metronome = 0;
     standbyState.voices.cello = 0;
@@ -607,47 +916,46 @@ describe('Orchestra Synthesizer', () => {
     const synth = createOrchestraSynth();
     await synth.setEnabled(true);
 
-    // 0. isMotifEngaged checks completedEtudes + activeMotif
     const baseState = createInitialState();
     expect(isMotifEngaged(baseState, 'hemiola_spark')).toBe(false);
-    baseState.activeMotif = 'hemiola_spark'; // uncompleted -> false
+    baseState.activeMotif = 'hemiola_spark';
     expect(isMotifEngaged(baseState, 'hemiola_spark')).toBe(false);
     baseState.completedEtudes = ['chamber_balance'];
     expect(isMotifEngaged(baseState, 'hemiola_spark')).toBe(true);
     expect(isMotifEngaged(baseState, 'baroque_trill')).toBe(false);
 
-    // 1. Hemiola Spark: steps 3, 9, 15 when activeVoiceCount >= 2 (triangle + 2x upper harmonic sine)
+    // 1. Hemiola Spark: steps 3, 9, 15 when activeVoiceCount >= 2
     const hemiolaState = createInitialState();
     hemiolaState.completedEtudes = ['chamber_balance'];
     hemiolaState.activeMotif = 'hemiola_spark';
     hemiolaState.voices.metronome = 1;
-    hemiolaState.voices.cello = 0; // only 1 active voice -> no hemiola
+    hemiolaState.voices.cello = 0; // only 1 active voice -> piano only (1 osc), no hemiola
     const beforeSingleVoice = createdOscillators.length;
     synth.triggerStep(3, 0, hemiolaState);
-    expect(createdOscillators).toHaveLength(beforeSingleVoice);
+    expect(createdOscillators).toHaveLength(beforeSingleVoice + 1);
 
-    // Add violin (2 voices) but inspect step 3 (neither metronome nor violin triggers at step 3)
+    // Add violin (2 voices) -> piano(1) + hemiola(2) = 3 oscillators at step 3
     hemiolaState.voices.violin = 1;
     const beforeHemiolaStep3 = createdOscillators.length;
     synth.triggerStep(3, 0, hemiolaState);
     const hemiolaStep3Oscs = createdOscillators.slice(beforeHemiolaStep3);
-    expect(hemiolaStep3Oscs).toHaveLength(2);
-    expect(hemiolaStep3Oscs[0].type).toBe('triangle');
-    expect(hemiolaStep3Oscs[1].type).toBe('sine');
-    expect(hemiolaStep3Oscs[1].freq).toBeCloseTo(hemiolaStep3Oscs[0].freq * 2, 6);
+    expect(hemiolaStep3Oscs).toHaveLength(3);
+    expect(hemiolaStep3Oscs[1].type).toBe('triangle');
+    expect(hemiolaStep3Oscs[2].type).toBe('sine');
+    expect(hemiolaStep3Oscs[2].freq).toBeCloseTo(hemiolaStep3Oscs[1].freq * 2, 6);
 
-    // Steps 9 and 15 also emit 2 oscillators each; step 5 emits none
+    // Step 5 has piano only (1 osc); steps 9 and 15 emit piano(1) + hemiola(2) each
     const beforeHemiolaStep5 = createdOscillators.length;
     synth.triggerStep(5, 0, hemiolaState);
-    expect(createdOscillators).toHaveLength(beforeHemiolaStep5);
+    expect(createdOscillators).toHaveLength(beforeHemiolaStep5 + 1);
+    const beforeHemiola915 = createdOscillators.length;
     synth.triggerStep(9, 0, hemiolaState);
     synth.triggerStep(15, 0, hemiolaState);
-    expect(createdOscillators).toHaveLength(beforeHemiolaStep5 + 4);
+    expect(createdOscillators).toHaveLength(beforeHemiola915 + 6);
 
-    // 2. Stopped Horn Echo: delayed echo on horn steps with Q=2.6 sawtooth & Q=1.8 triangle panned -0.38,
-    // plus distant call fallback at step 12 in odd bars when voices.horn === 0 && activeVoiceCount >= 2
+    // 2. Stopped Horn Echo
     const hornEchoState = createInitialState();
-    hornEchoState.hall = 'stone_vault'; // stereoWidth 1.0 for exact pan verification
+    hornEchoState.hall = 'stone_vault';
     hornEchoState.completedEtudes = ['brass_discipline'];
     hornEchoState.activeMotif = 'stopped_horn_echo';
     hornEchoState.voices.metronome = 0;
@@ -658,35 +966,35 @@ describe('Orchestra Synthesizer', () => {
     const panBeforeHornEcho = createdPanners.length;
     synth.triggerStep(0, 0, hornEchoState);
     const hornEchoOscs = createdOscillators.slice(oscBeforeHornEcho);
-    // 1 regular horn triangle + 2 muted echo oscillators (sawtooth + triangle)
-    expect(hornEchoOscs).toHaveLength(3);
-    expect(hornEchoOscs[1].type).toBe('sawtooth');
-    expect(hornEchoOscs[1].freq).toBeCloseTo(hornEchoOscs[0].freq, 6);
-    expect(hornEchoOscs[2].type).toBe('triangle');
-    expect(hornEchoOscs[2].freq).toBeCloseTo(hornEchoOscs[0].freq, 6);
+    // piano(1) + horn(1) + muted echo(sawtooth + triangle) = 4
+    expect(hornEchoOscs).toHaveLength(4);
+    expect(hornEchoOscs[2].type).toBe('sawtooth');
+    expect(hornEchoOscs[2].freq).toBeCloseTo(hornEchoOscs[1].freq, 6);
+    expect(hornEchoOscs[3].type).toBe('triangle');
+    expect(hornEchoOscs[3].freq).toBeCloseTo(hornEchoOscs[1].freq, 6);
 
     const hornEchoFilters = createdFilters.slice(filterBeforeHornEcho);
-    expect(hornEchoFilters[1].Q.value).toBeCloseTo(2.6, 6);
-    expect(hornEchoFilters[2].Q.value).toBeCloseTo(1.8, 6);
+    expect(hornEchoFilters[2].Q.value).toBeCloseTo(2.6, 6);
+    expect(hornEchoFilters[3].Q.value).toBeCloseTo(1.8, 6);
 
     const hornEchoPans = createdPanners.slice(panBeforeHornEcho);
-    expect(hornEchoPans[1].pan.value).toBeCloseTo(-0.38, 6);
     expect(hornEchoPans[2].pan.value).toBeCloseTo(-0.38, 6);
+    expect(hornEchoPans[3].pan.value).toBeCloseTo(-0.38, 6);
 
     // Fallback distant call when horn === 0 and activeVoiceCount >= 2 on s=12, odd bar
     hornEchoState.voices.horn = 0;
     hornEchoState.voices.cello = 1;
     hornEchoState.voices.violin = 1;
     const beforeFallbackEven = createdOscillators.length;
-    synth.triggerStep(12, 0, hornEchoState); // bar 0 (even) -> violin only (1 osc)
-    expect(createdOscillators).toHaveLength(beforeFallbackEven + 1);
+    synth.triggerStep(12, 0, hornEchoState); // bar 0 (even) -> piano(1) + violin(1) = 2
+    expect(createdOscillators).toHaveLength(beforeFallbackEven + 2);
 
     const beforeFallbackOdd = createdOscillators.length;
-    synth.triggerStep(12, 1, hornEchoState); // bar 1 (odd) -> violin (1) + distant call (2)
+    synth.triggerStep(12, 1, hornEchoState); // bar 1 (odd) -> piano(1) + violin(1) + distant call(2) = 4
     const oddAdded = createdOscillators.slice(beforeFallbackOdd);
-    expect(oddAdded).toHaveLength(3);
-    expect(oddAdded[1].type).toBe('sawtooth');
-    expect(oddAdded[2].type).toBe('triangle');
+    expect(oddAdded).toHaveLength(4);
+    expect(oddAdded[2].type).toBe('sawtooth');
+    expect(oddAdded[3].type).toBe('triangle');
 
     // 3. Baroque Ornament: 3-note mordent on (s===12 && (bar===1 || bar===3)) || (s===6 && bar===3)
     const trillState = createInitialState();
@@ -694,22 +1002,22 @@ describe('Orchestra Synthesizer', () => {
     trillState.activeMotif = 'baroque_trill';
     trillState.voices.metronome = 0;
     trillState.voices.cello = 1;
-    trillState.voices.harp = 1; // 2 active voices, neither triggers at step 6 or 12
+    trillState.voices.harp = 1;
 
     const beforeTrillBar0 = createdOscillators.length;
-    synth.triggerStep(12, 0, trillState);
-    expect(createdOscillators).toHaveLength(beforeTrillBar0);
+    synth.triggerStep(12, 0, trillState); // piano(1) only
+    expect(createdOscillators).toHaveLength(beforeTrillBar0 + 1);
 
     const beforeTrillBar1 = createdOscillators.length;
-    synth.triggerStep(12, 1, trillState);
-    const trillOscs = createdOscillators.slice(beforeTrillBar1);
+    synth.triggerStep(12, 1, trillState); // piano(1) + trill(3)
+    const trillOscs = createdOscillators.slice(beforeTrillBar1 + 1);
     expect(trillOscs).toHaveLength(3);
     expect(trillOscs[1].freq).toBeGreaterThan(trillOscs[0].freq);
     expect(trillOscs[2].freq).toBeCloseTo(trillOscs[0].freq, 6);
 
     const beforeTrillBar3Step6 = createdOscillators.length;
-    synth.triggerStep(6, 3, trillState);
-    expect(createdOscillators).toHaveLength(beforeTrillBar3Step6 + 3);
+    synth.triggerStep(6, 3, trillState); // piano(1) + trill(3)
+    expect(createdOscillators).toHaveLength(beforeTrillBar3Step6 + 4);
 
     // 4. Contrapuntal Inversion: descending mirror contour [7, 5, 4, 2] on steps 2, 6, 10, 14
     const mirrorState = createInitialState();
@@ -718,19 +1026,19 @@ describe('Orchestra Synthesizer', () => {
     mirrorState.activeMotif = 'contrapuntal_inversion';
     mirrorState.voices.metronome = 0;
     mirrorState.voices.cello = 1;
-    mirrorState.voices.harp = 1; // silent at steps 2, 6, 10, 14
+    mirrorState.voices.harp = 1;
 
     const mirrorFreqs: number[] = [];
     for (const step of [2, 6, 10, 14]) {
       const beforeMirror = createdOscillators.length;
       const panBeforeMirror = createdPanners.length;
       synth.triggerStep(step, 0, mirrorState);
-      const added = createdOscillators.slice(beforeMirror);
+      const added = createdOscillators.slice(beforeMirror + 1); // skip piano(1)
       expect(added).toHaveLength(2);
       expect(added[0].type).toBe('triangle');
       expect(added[1].type).toBe('sine');
       expect(added[1].freq).toBeCloseTo(added[0].freq, 6);
-      const mirrorPans = createdPanners.slice(panBeforeMirror);
+      const mirrorPans = createdPanners.slice(panBeforeMirror + 1);
       expect(mirrorPans[0].pan.value).toBeCloseTo(0.22, 6);
       mirrorFreqs.push(added[0].freq);
     }
@@ -770,7 +1078,7 @@ describe('Orchestra Synthesizer', () => {
     const synth = createOrchestraSynth();
     await synth.setEnabled(true);
 
-    // 1. Pizzicato: Cello/Contrabass & Violin emit pitch + filter exponentialRamps with >0 targets & endTime > now
+    // 1. Pizzicato fallback: Cello/Contrabass & Violin emit pitch + filter exponentialRamps
     const pizzState = createInitialState();
     pizzState.articulation = 'pizzicato';
     pizzState.voices = {
@@ -786,13 +1094,13 @@ describe('Orchestra Synthesizer', () => {
 
     const oscBeforePizz = createdOscNodes.length;
     const filtersBeforePizz = createdFilters.length;
-    synth.triggerStep(0, 0, pizzState); // Cello (+Contrabass), Violin, Flute (+Clarinet), Horn
+    synth.triggerStep(0, 0, pizzState); // Piano(1), Cello(2)+Contrabass(2), Violin(1), Flute(1)+Clarinet(2), Horn(1)
     const pizzOscNodes = createdOscNodes.slice(oscBeforePizz);
     const pizzFilters = createdFilters.slice(filtersBeforePizz);
 
-    // First 4 oscillators are Cello (2) + Contrabass (2), 5th is Violin -> all 5 have pitch drop ramps
-    expect(pizzOscNodes.length).toBeGreaterThanOrEqual(8);
-    for (let i = 0; i < 5; i++) {
+    // Indices 1..5 are Cello(2)+Contrabass(2)+Violin(1) -> all 5 have pitch drop ramps
+    expect(pizzOscNodes.length).toBeGreaterThanOrEqual(9);
+    for (let i = 1; i <= 5; i++) {
       const osc = pizzOscNodes[i];
       expect(osc.frequency.setValueAtTime).toHaveBeenCalledTimes(1);
       expect(osc.frequency.exponentialRampToValueAtTime).toHaveBeenCalledTimes(1);
@@ -807,8 +1115,8 @@ describe('Orchestra Synthesizer', () => {
       expect(endAt).toBeGreaterThan(1.0);
     }
 
-    // All pizzicato voice filters sweep downward cleanly
-    for (const filter of pizzFilters) {
+    // All pizzicato orchestral voice filters (indices 1..) sweep downward cleanly
+    for (const filter of pizzFilters.slice(1)) {
       expect(filter.type).toBe('lowpass');
       expect(filter.frequency.exponentialRampToValueAtTime).toHaveBeenCalledTimes(1);
       const [startCutoff] = filter.frequency.setValueAtTime.mock.calls[0] as [number, number];
@@ -820,10 +1128,10 @@ describe('Orchestra Synthesizer', () => {
       expect(cutoffEndAt).toBeGreaterThan(1.0);
     }
 
-    // Harp + Celesta step 1 in Pizzicato also sweeps downward cleanly
+    // Harp + Celesta step 1 in Pizzicato also sweeps downward cleanly (skip index 0 piano)
     const filtersBeforeHarp = createdFilters.length;
     synth.triggerStep(1, 0, pizzState);
-    const harpPizzFilters = createdFilters.slice(filtersBeforeHarp);
+    const harpPizzFilters = createdFilters.slice(filtersBeforeHarp + 1);
     expect(harpPizzFilters).toHaveLength(3);
     for (const filter of harpPizzFilters) {
       expect(filter.frequency.exponentialRampToValueAtTime).toHaveBeenCalledTimes(1);
@@ -849,10 +1157,10 @@ describe('Orchestra Synthesizer', () => {
     const sordFilters = createdFilters.slice(filtersBeforeSord);
     const sordOscs = createdOscillators.slice(oscsBeforeSord);
     const bandpassFilters = sordFilters.filter((f) => f.type === 'bandpass');
-    expect(bandpassFilters).toHaveLength(2); // Cello formant + Violin formant
+    expect(bandpassFilters).toHaveLength(2);
     expect(bandpassFilters[0].Q.value).toBeCloseTo(2.4, 6);
     expect(bandpassFilters[1].Q.value).toBeCloseTo(2.6, 6);
-    expect(sordOscs.length).toBeGreaterThanOrEqual(10);
+    expect(sordOscs.length).toBeGreaterThanOrEqual(11);
 
     // 3. All musical forms x articulations trigger cleanly without throwing
     for (const form of FORM_ORDER) {
@@ -955,7 +1263,7 @@ describe('Orchestra Synthesizer', () => {
     }
   });
 
-  it('synthesizes all 8 Concert Repertoire pieces across 16 bars with distinct fingerprints, 3/4 meters, and zero leaked nodes', async () => {
+  it('synthesizes all 8 iconic classical masterpieces across 16 bars with authentic meters, Chamber Piano from minute 1, distinct fingerprints, and zero leaked nodes', async () => {
     const {
       MockAudioContext,
       createdOscillators,
@@ -969,14 +1277,20 @@ describe('Orchestra Synthesizer', () => {
     const synth = createOrchestraSynth();
     await synth.setEnabled(true);
 
-    // Verify 12-step triple meter on Gymnopedie Drift & Valse Triste, 16-step on the other 6
-    expect(getPieceStepCount('gymnopedie_drift')).toBe(12);
-    expect(getPieceStepCount('valse_triste')).toBe(12);
+    // Verify authentic classical titles, 16-step 4/4 on Bach & Pachelbel, 12-step on the 6 triple/compound classics
+    expect(PIECES.morning_prelude.title).toBe('Prelude in C Major');
+    expect(PIECES.gymnopedie_drift.title).toBe('Gymnopédie No. 1');
+    expect(PIECES.nocturne_velvet.title).toBe('Nocturne, Op. 9 No. 2');
+    expect(PIECES.brandenburg_dialogue.title).toBe('Canon in D');
+    expect(PIECES.valse_triste.title).toBe('Swan Lake Waltz');
+    expect(PIECES.glassworks_pulse.title).toBe('Moonlight Sonata, Mvt. I');
+    expect(PIECES.pastoral_horizon.title).toBe('Morning Mood');
+    expect(PIECES.midnight_fantasia.title).toBe('Clair de Lune');
+
+    const pieces16 = new Set(['morning_prelude', 'brandenburg_dialogue']);
     for (const pieceId of PIECE_ORDER) {
-      if (pieceId !== 'gymnopedie_drift' && pieceId !== 'valse_triste') {
-        expect(getPieceStepCount(pieceId)).toBe(16);
-      }
-      // Every piece has 4 distinct section labels across bars 0, 4, 8, 12
+      const expectedSteps = pieces16.has(pieceId) ? 16 : 12;
+      expect(getPieceStepCount(pieceId)).toBe(expectedSteps);
       const sectionLabels = new Set([
         getPieceSectionLabel(pieceId, 0),
         getPieceSectionLabel(pieceId, 4),
@@ -986,11 +1300,41 @@ describe('Orchestra Synthesizer', () => {
       expect(sectionLabels.size).toBe(4);
     }
 
-    const fingerprints = new Map<string, string>();
     const baseBusGains = createdGains.length;
     const baseBusFilters = createdFilters.length;
     const baseBusPanners = createdPanners.length;
 
+    // 1. Minute-1 Chamber Piano only (metronome muted, zero orchestral voices hired) -> 8 distinct iconic pieces!
+    const pianoOnlyFingerprints = new Map<string, string>();
+    for (const pieceId of PIECE_ORDER) {
+      const starterState = createInitialState();
+      starterState.unlockedPieces = [...PIECE_ORDER];
+      starterState.piece = pieceId;
+      starterState.metronomeClickMuted = true;
+      const stepsPerBar = getPieceStepCount(pieceId);
+      const events: string[] = [];
+      for (let m = 0; m < 16; m++) {
+        for (let s = 0; s < stepsPerBar; s++) {
+          const ev = getPiecePianoEvent(pieceId, m, s);
+          if (ev) {
+            expect(ev.midi).toBeGreaterThanOrEqual(28);
+            expect(ev.midi).toBeLessThanOrEqual(96);
+          }
+          const before = createdOscillators.length;
+          synth.triggerStep(s, m, starterState);
+          const emitted = createdOscillators.slice(before);
+          if (emitted.length > 0) {
+            events.push(`${m}:${s}:${emitted.map((o) => Math.round(o.freq)).join(',')}`);
+          }
+        }
+      }
+      expect(events.length).toBeGreaterThan(25);
+      pianoOnlyFingerprints.set(pieceId, events.join('|'));
+    }
+    expect(new Set(pianoOnlyFingerprints.values()).size).toBe(PIECE_ORDER.length);
+
+    // 2. Full orchestra across all 8 pieces x 16 bars -> 8 distinct orchestral fingerprints + valid step bounds
+    const fullFingerprints = new Map<string, string>();
     for (const pieceId of PIECE_ORDER) {
       const state = createInitialState();
       state.unlockedPieces = [...PIECE_ORDER];
@@ -1010,7 +1354,6 @@ describe('Orchestra Synthesizer', () => {
       const pieceEvents: string[] = [];
 
       for (let measure = 0; measure < 16; measure++) {
-        // Verify getPieceVoiceSteps returns strictly valid step indices inside [0, stepsPerBar)
         for (const v of ['metronome', 'cello', 'violin', 'flute', 'horn', 'harp'] as const) {
           for (const s of getPieceVoiceSteps(pieceId, 'strophic', v, measure)) {
             expect(s).toBeGreaterThanOrEqual(0);
@@ -1036,13 +1379,12 @@ describe('Orchestra Synthesizer', () => {
       }
 
       expect(pieceEvents.length).toBeGreaterThan(30);
-      fingerprints.set(pieceId, pieceEvents.join('|'));
+      fullFingerprints.set(pieceId, pieceEvents.join('|'));
     }
 
-    // All 8 pieces must produce 8 pairwise-distinct musical fingerprints
-    expect(new Set(fingerprints.values()).size).toBe(PIECE_ORDER.length);
+    expect(new Set(fullFingerprints.values()).size).toBe(PIECE_ORDER.length);
 
-    // Zero leaked audio nodes: every per-note oscillator, filter, gain env, and panner disconnected on end
+    // Zero leaked audio nodes
     for (const osc of createdOscNodes) {
       expect(osc.disconnect).toHaveBeenCalledTimes(1);
     }
@@ -1057,19 +1399,19 @@ describe('Orchestra Synthesizer', () => {
     }
   });
 
-  it('silences woodblock click when metronomeClickMuted is true and softens click once strings enter', async () => {
+  it('silences woodblock click when metronomeClickMuted is true while keeping Chamber Piano & strings active', async () => {
     const { MockAudioContext, createdOscillators, createdGains } = createMockAudioContext();
     vi.stubGlobal('window', { AudioContext: MockAudioContext });
 
     const synth = createOrchestraSynth();
     await synth.setEnabled(true);
 
-    // 1. Solo Metronome (unmuted) emits full downbeat click
+    // 1. Solo Metronome (unmuted) emits Chamber Piano (index 0) + full downbeat click (index 1)
     const soloMetro = createInitialState();
     const gainsBeforeSolo = createdGains.length;
     synth.triggerStep(0, 0, soloMetro);
-    expect(createdOscillators).toHaveLength(1);
-    const soloPeakGain = createdGains[gainsBeforeSolo].gain.linearRampToValueAtTime.mock.calls[0][0];
+    expect(createdOscillators).toHaveLength(2); // piano + metronome click
+    const soloMetroGain = createdGains[gainsBeforeSolo + 1].gain.linearRampToValueAtTime.mock.calls[0][0];
 
     // 2. With Cello active (unmuted), Metronome click is automatically softened (0.35x)
     const ensembleMetro = createInitialState();
@@ -1077,24 +1419,23 @@ describe('Orchestra Synthesizer', () => {
     const gainsBeforeSoft = createdGains.length;
     const oscsBeforeSoft = createdOscillators.length;
     synth.triggerStep(0, 0, ensembleMetro);
-    // 1 metronome + 2 cello oscillators
-    expect(createdOscillators.length - oscsBeforeSoft).toBe(3);
-    const softenedPeakGain =
-      createdGains[gainsBeforeSoft].gain.linearRampToValueAtTime.mock.calls[0][0];
-    expect(softenedPeakGain).toBeCloseTo(soloPeakGain * 0.35, 6);
+    // 1 piano + 1 metronome + 2 cello oscillators = 4
+    expect(createdOscillators.length - oscsBeforeSoft).toBe(4);
+    const softenedMetroGain =
+      createdGains[gainsBeforeSoft + 1].gain.linearRampToValueAtTime.mock.calls[0][0];
+    expect(softenedMetroGain).toBeCloseTo(soloMetroGain * 0.35, 6);
 
-    // 3. When metronomeClickMuted is true, woodblock click is completely silenced across all steps
+    // 3. When metronomeClickMuted is true, woodblock click is completely silenced (Chamber Piano still plays!)
     const mutedMetro = createInitialState();
     mutedMetro.metronomeClickMuted = true;
     const oscsBeforeMuted = createdOscillators.length;
-    for (let step = 0; step < 16; step++) {
-      synth.triggerStep(step, 0, mutedMetro);
-    }
-    expect(createdOscillators).toHaveLength(oscsBeforeMuted);
+    synth.triggerStep(0, 0, mutedMetro);
+    expect(createdOscillators.length - oscsBeforeMuted).toBe(1); // piano only, 0 metronome
 
     // Melodic voices still play normally while metronomeClickMuted is true
     mutedMetro.voices.cello = 1;
+    const beforeCelloMuted = createdOscillators.length;
     synth.triggerStep(0, 0, mutedMetro);
-    expect(createdOscillators.length - oscsBeforeMuted).toBe(2); // cello only, 0 metronome
+    expect(createdOscillators.length - beforeCelloMuted).toBe(3); // piano(1) + cello(2), 0 metronome
   });
 });

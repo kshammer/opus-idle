@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { getPieceStepCount } from './audio/repertoire';
+  import type { SamplerLoadState } from './audio/sampler';
   import { createOrchestraSynth } from './audio/synth';
   import BeatGrid from './components/BeatGrid.svelte';
   import EnsembleTab from './components/EnsembleTab.svelte';
@@ -86,6 +87,7 @@
   let premiereResult = $state<PremiereResult | null>(null);
   let repertoireOpen = $state(false);
   let statusMessage = $state<string | null>(null);
+  let sampleStatus = $state<SamplerLoadState>(synth.getSampleStatus());
 
   let metrics = $derived(computeMetrics(gameState));
 
@@ -121,6 +123,9 @@
     let stepTimer: ReturnType<typeof setTimeout> | null = null;
     let simTimer: ReturnType<typeof setInterval> | null = null;
     let saveTimer: ReturnType<typeof setInterval> | null = null;
+    const unsubscribeSampleStatus = synth.onSampleStatusChange((status) => {
+      sampleStatus = status;
+    });
 
     const unlockAudioOnFirstGesture = () => {
       if (gameState.soundEnabled && !synth.isEnabled()) {
@@ -239,6 +244,7 @@
 
     return () => {
       destroyed = true;
+      unsubscribeSampleStatus();
       window.removeEventListener('pointerdown', unlockAudioOnFirstGesture);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (stepTimer) clearTimeout(stepTimer);
@@ -559,6 +565,7 @@
     <NowPlayingBar
       {gameState}
       {currentMeasure}
+      {sampleStatus}
       onPrevPiece={() => handleCyclePiece(-1)}
       onNextPiece={() => handleCyclePiece(1)}
       onOpenRepertoire={() => (repertoireOpen = true)}

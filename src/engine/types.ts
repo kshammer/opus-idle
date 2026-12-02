@@ -173,6 +173,7 @@ export interface PieceDef {
   subtitle: string;
   style: string;
   mood: string;
+  meter?: string;
   barsPerCycle: number;
   stepsPerBar: number;
   unlockCost: number;

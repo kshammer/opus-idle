@@ -26,23 +26,40 @@ import type {
   VoiceId,
 } from '../engine/types';
 import {
+  type PieceKeySignature,
   type PieceNoteEvent,
   getPieceChordRoot,
+  getPieceKeySignature,
   getPiecePhraseGain,
+  getPiecePianoEvent,
   getPieceStepCount,
   getPieceVoiceEvent,
   getPieceVoiceSteps,
 } from './repertoire';
+import {
+  type OrchestraSampler,
+  type SampleInstrumentId,
+  type SamplerLoadState,
+  computePlaybackRate,
+  createOrchestraSampler,
+} from './sampler';
 
 export interface OrchestraSynth {
   setEnabled(on: boolean): Promise<void>;
   isEnabled(): boolean;
   setHall(hallId: HallId): void;
+  getSampleStatus(): SamplerLoadState;
+  onSampleStatusChange(listener: (status: SamplerLoadState) => void): () => void;
   triggerStep(step: number, measure: number, state: GameState): void;
   playPremiereChord(mode: ModeId, hallId?: HallId): void;
   playEtudeCadence(mode: ModeId, hallId?: HallId): void;
   suspend(): Promise<void>;
   resume(): Promise<void>;
+}
+
+export interface SynthOptions {
+  sampler?: OrchestraSampler;
+  sampleBaseUrl?: string;
 }
 
 interface ToneOptions {
@@ -61,6 +78,21 @@ interface ToneOptions {
   filterType?: BiquadFilterType;
 }
 
+interface SamplePlayOptions {
+  instrument: SampleInstrumentId;
+  midi: number;
+  gain: number;
+  attackSec: number;
+  sustainSec: number;
+  releaseSec: number;
+  cutoffHz: number;
+  cutoffEndHz?: number;
+  filterType?: BiquadFilterType;
+  q?: number;
+  pan?: number;
+  startOffsetSec?: number;
+}
+
 const VOICE_PAN: Record<VoiceId, number> = {
   violin: -0.52,
   flute: -0.22,
@@ -70,9 +102,18 @@ const VOICE_PAN: Record<VoiceId, number> = {
   cello: 0.5,
 };
 
+const PIANO_PAN = -0.12;
+const TIMPANI_PAN = 0.18;
 const PREMIERE_PANS = [-0.4, -0.2, 0, 0.2, 0.4] as const;
 const TAP_GAINS = [0.32, 0.27, 0.23, 0.19] as const;
 const TAP_PANS = [-0.65, 0.65, -0.38, 0.38] as const;
+
+const MODE_SEMITONE_SHIFT: Record<ModeId, number> = {
+  c_major: 0,
+  d_dorian: 2,
+  a_minor: -3,
+  f_lydian: 5,
+};
 
 function clampPan(pan: number): number {
   if (!Number.isFinite(pan)) return 0;
@@ -92,12 +133,24 @@ function midiToFreq(midi: number): number {
   return 440 * Math.pow(2, (midi - 69) / 12);
 }
 
-function scaleMidi(mode: ModeDef, degree: number, octaveOffset = 0): number {
-  const scale = mode.scaleSemitones;
-  const baseLength = Math.max(1, scale.length - 1); // 7 diatonic steps before octave repeat
+function shiftMidiForMode(midi: number, modeId: ModeId): number {
+  const shift = MODE_SEMITONE_SHIFT[modeId] ?? 0;
+  let shifted = midi + shift;
+  if (shifted > 96) shifted -= 12;
+  if (shifted < 28) shifted += 12;
+  return shifted;
+}
+
+function scaleMidi(
+  key: Pick<ModeDef | PieceKeySignature, 'tonicMidi' | 'scaleSemitones'>,
+  degree: number,
+  octaveOffset = 0
+): number {
+  const scale = key.scaleSemitones;
+  const baseLength = Math.max(1, scale.length - 1);
   const normalized = ((degree % baseLength) + baseLength) % baseLength;
   const octaveShift = Math.floor(degree / baseLength) + octaveOffset;
-  return mode.tonicMidi + scale[normalized] + octaveShift * 12;
+  return key.tonicMidi + scale[normalized] + octaveShift * 12;
 }
 
 const CANON_SUBJECT = [0, 2, 4, 5, 4, 2, 3, 1] as const;
@@ -144,7 +197,10 @@ export function isMotifEngaged(state: GameState, motifId: MotifId): boolean {
   );
 }
 
-export function createOrchestraSynth(): OrchestraSynth {
+export function createOrchestraSynth(options: SynthOptions = {}): OrchestraSynth {
+  const sampler =
+    options.sampler ?? createOrchestraSampler({ baseUrl: options.sampleBaseUrl ?? './samples' });
+
   let enabled = false;
   let currentHallId: HallId = 'cedar_salon';
   let ctx: AudioContext | null = null;
@@ -181,19 +237,19 @@ export function createOrchestraSynth(): OrchestraSynth {
       dry.gain.value = 1.0;
 
       const gain = created.createGain();
-      gain.gain.value = 0.34;
+      gain.gain.value = 0.42;
 
       const comp = created.createDynamicsCompressor();
-      comp.threshold.value = -16;
+      comp.threshold.value = -14;
       comp.knee.value = 18;
-      comp.ratio.value = 4;
+      comp.ratio.value = 3.5;
       comp.attack.value = 0.008;
       comp.release.value = 0.2;
 
       const filter = created.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.value = 3400;
-      filter.Q.value = 0.6;
+      filter.frequency.value = 8200;
+      filter.Q.value = 0.55;
 
       dry.connect(gain);
       gain.connect(comp);
@@ -263,6 +319,111 @@ export function createOrchestraSynth(): OrchestraSynth {
     }
   }
 
+  /**
+   * Plays a recorded AudioBuffer zone pitched accurately via playbackRate, routed
+   * through articulation filtering, envelope shaping, stereo seating, and Venue Hall Reverb.
+   * Returns false if the sample buffer is not yet loaded so callers can seamlessly fall back.
+   */
+  function playSample(opts: SamplePlayOptions): boolean {
+    if (!enabled || !ctx || !dryBus || ctx.state !== 'running') return false;
+    if (!Number.isFinite(opts.midi) || typeof ctx.createBufferSource !== 'function') return false;
+
+    const zone = sampler.getZone(opts.instrument, opts.midi);
+    if (!zone) return false;
+
+    const now = ctx.currentTime + (opts.startOffsetSec ?? 0);
+    const rate = computePlaybackRate(opts.midi, zone.rootMidi);
+    const attack = Math.max(0.003, opts.attackSec);
+    const desiredSustain = Math.max(0.02, opts.sustainSec);
+    const desiredRelease = Math.max(0.03, opts.releaseSec);
+
+    // Ensure envelope finishes cleanly before buffer end to prevent any tail clicks
+    const rawBufDur =
+      typeof zone.buffer.duration === 'number' && Number.isFinite(zone.buffer.duration)
+        ? zone.buffer.duration
+        : 2.0;
+    const effectiveBufDur = Math.max(0.08, rawBufDur / rate - 0.015);
+    const totalDur = Math.min(attack + desiredSustain + desiredRelease, effectiveBufDur);
+    const release = Math.min(desiredRelease, Math.max(0.025, totalDur * 0.45));
+    const holdEnd = now + Math.max(attack, totalDur - release);
+    const endAt = now + Math.max(attack + 0.02, totalDur);
+    const peakGain = Math.max(0.002, Math.min(0.65, opts.gain));
+
+    const source = ctx.createBufferSource();
+    source.buffer = zone.buffer;
+    source.loop = false;
+    if (source.playbackRate && typeof source.playbackRate.setValueAtTime === 'function') {
+      source.playbackRate.setValueAtTime(rate, now);
+    }
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = opts.filterType ?? 'lowpass';
+    const startCutoff = Math.max(200, Number.isFinite(opts.cutoffHz) ? opts.cutoffHz : 5200);
+    filter.frequency.setValueAtTime(startCutoff, now);
+    if (
+      typeof opts.cutoffEndHz === 'number' &&
+      Number.isFinite(opts.cutoffEndHz) &&
+      opts.cutoffEndHz > 0
+    ) {
+      const endCutoff = Math.max(120, opts.cutoffEndHz);
+      if (typeof filter.frequency.exponentialRampToValueAtTime === 'function') {
+        filter.frequency.exponentialRampToValueAtTime(endCutoff, endAt);
+      } else {
+        filter.frequency.setValueAtTime(endCutoff, endAt);
+      }
+    }
+    const qVal =
+      typeof opts.q === 'number' && Number.isFinite(opts.q)
+        ? Math.max(0.5, Math.min(3.5, opts.q))
+        : 0.65;
+    filter.Q.setValueAtTime(qVal, now);
+
+    const env = ctx.createGain();
+    env.gain.setValueAtTime(0.0001, now);
+    env.gain.linearRampToValueAtTime(peakGain, now + attack);
+    if (holdEnd > now + attack + 0.005) {
+      env.gain.setValueAtTime(peakGain, holdEnd);
+    }
+    if (typeof env.gain.exponentialRampToValueAtTime === 'function') {
+      env.gain.exponentialRampToValueAtTime(0.0001, endAt);
+    } else {
+      env.gain.setValueAtTime(0.0001, endAt);
+    }
+
+    const hall = HALLS[currentHallId] ?? HALLS.cedar_salon;
+    const panner = typeof ctx.createStereoPanner === 'function' ? ctx.createStereoPanner() : null;
+
+    source.connect(filter);
+    filter.connect(env);
+    if (panner) {
+      panner.pan.setValueAtTime(clampPan((opts.pan ?? 0) * hall.stereoWidth), now);
+      env.connect(panner);
+      panner.connect(dryBus);
+      if (reverbSend) {
+        panner.connect(reverbSend);
+      }
+    } else {
+      env.connect(dryBus);
+      if (reverbSend) {
+        env.connect(reverbSend);
+      }
+    }
+
+    source.onended = () => {
+      source.disconnect();
+      filter.disconnect();
+      env.disconnect();
+      panner?.disconnect();
+    };
+    source.start(now);
+    source.stop(endAt + 0.015);
+    return true;
+  }
+
+  /**
+   * Warm Web Audio oscillator fallback used in headless/Node environments or
+   * during the brief initial window while MP3 sample buffers are decoding.
+   */
   function playTone(opts: ToneOptions): void {
     if (!enabled || !ctx || !dryBus || ctx.state !== 'running') return;
     if (!Number.isFinite(opts.freq) || opts.freq <= 20) return;
@@ -397,7 +558,27 @@ export function createOrchestraSynth(): OrchestraSynth {
     }
   }
 
-  function playMutedHornEcho(freq: number, startOffsetSec: number, gainScale: number, decaySec: number): void {
+  function playMutedHornEcho(
+    midi: number,
+    startOffsetSec: number,
+    gainScale: number,
+    decaySec: number
+  ): void {
+    const sampled = playSample({
+      instrument: 'horn',
+      midi,
+      gain: 0.14 * gainScale,
+      attackSec: 0.055,
+      sustainSec: Math.max(0.18, decaySec * 0.55),
+      releaseSec: Math.max(0.15, decaySec * 0.45),
+      cutoffHz: 1150,
+      q: 1.8,
+      pan: -0.38,
+      startOffsetSec,
+    });
+    if (sampled) return;
+
+    const freq = midiToFreq(midi);
     playTone({
       freq,
       type: 'sawtooth',
@@ -422,6 +603,851 @@ export function createOrchestraSynth(): OrchestraSynth {
     });
   }
 
+  function emitPianoNote(
+    midi: number,
+    gain: number,
+    durSec: number,
+    articulation: ArticulationId,
+    cutoffMult: number
+  ): void {
+    const isPizz = articulation === 'pizzicato';
+    const isSord = articulation === 'con_sordino';
+    const sampled = playSample({
+      instrument: 'piano',
+      midi,
+      gain: gain * (isSord ? 0.8 : 1.0),
+      attackSec: isSord ? 0.012 : 0.004,
+      sustainSec: isPizz ? Math.min(0.28, durSec * 0.45) : Math.min(1.6, durSec * 0.68),
+      releaseSec: isPizz ? 0.12 : Math.min(0.75, Math.max(0.18, durSec * 0.35)),
+      cutoffHz: (isSord ? 1500 : isPizz ? 3800 : 5200) * cutoffMult,
+      ...(isPizz ? { cutoffEndHz: 900 } : {}),
+      pan: PIANO_PAN,
+    });
+    if (sampled) return;
+
+    playTone({
+      freq: midiToFreq(midi),
+      type: 'triangle',
+      gain: gain * 0.52,
+      attackSec: 0.008,
+      decaySec: isPizz ? Math.min(0.32, durSec * 0.5) : Math.min(1.8, durSec),
+      cutoffHz: (isSord ? 1150 : 1950) * cutoffMult,
+      pan: PIANO_PAN,
+    });
+  }
+
+  function emitCelloVoice(
+    midi: number,
+    gainScale: number,
+    decaySec: number,
+    articulation: ArticulationId,
+    cutoffMult: number,
+    isPhase: boolean,
+    withContrabass: boolean
+  ): void {
+    const subMidi = midi - 12;
+
+    if (articulation === 'pizzicato') {
+      const pizzDur = Math.min(0.55, Math.max(0.16, decaySec * 0.45));
+      const sampledCello = playSample({
+        instrument: 'pizzicato',
+        midi,
+        gain: 0.32 * gainScale,
+        attackSec: 0.004,
+        sustainSec: pizzDur * 0.5,
+        releaseSec: pizzDur * 0.5,
+        cutoffHz: 3600 * cutoffMult,
+        cutoffEndHz: 1100,
+        pan: VOICE_PAN.cello,
+      });
+      if (!sampledCello) {
+        const celloFreq = midiToFreq(midi);
+        playTone({
+          freq: celloFreq,
+          type: 'triangle',
+          gain: 0.21 * gainScale,
+          attackSec: 0.004,
+          decaySec: pizzDur,
+          cutoffHz: 1450 * cutoffMult,
+          cutoffEndHz: 260,
+          q: 1.1,
+          pitchStartRatio: 1.045,
+          pitchDropSec: 0.032,
+          pan: VOICE_PAN.cello,
+        });
+        playTone({
+          freq: celloFreq,
+          type: 'sine',
+          gain: 0.15 * gainScale,
+          attackSec: 0.004,
+          decaySec: pizzDur * 1.15,
+          cutoffHz: 520 * cutoffMult,
+          cutoffEndHz: 220,
+          pitchStartRatio: 1.03,
+          pitchDropSec: 0.025,
+          pan: VOICE_PAN.cello,
+        });
+      }
+      if (withContrabass) {
+        const sampledSub = playSample({
+          instrument: 'contrabass',
+          midi: subMidi,
+          gain: 0.26 * gainScale,
+          attackSec: 0.006,
+          sustainSec: pizzDur * 0.45,
+          releaseSec: pizzDur * 0.55,
+          cutoffHz: 1450 * cutoffMult,
+          cutoffEndHz: 380,
+          pan: 0.58,
+        });
+        if (!sampledSub) {
+          const subFreq = midiToFreq(subMidi);
+          playTone({
+            freq: subFreq,
+            type: 'sawtooth',
+            gain: 0.12 * gainScale,
+            attackSec: 0.005,
+            decaySec: pizzDur * 1.1,
+            cutoffHz: 680 * cutoffMult,
+            cutoffEndHz: 160,
+            pitchStartRatio: 1.04,
+            pitchDropSec: 0.035,
+            pan: 0.58,
+          });
+          playTone({
+            freq: subFreq,
+            type: 'sine',
+            gain: 0.14 * gainScale,
+            attackSec: 0.005,
+            decaySec: pizzDur * 1.25,
+            cutoffHz: 280 * cutoffMult,
+            cutoffEndHz: 140,
+            pitchStartRatio: 1.025,
+            pitchDropSec: 0.028,
+            pan: 0.56,
+          });
+        }
+      }
+      return;
+    }
+
+    if (articulation === 'con_sordino') {
+      const sampledCello = playSample({
+        instrument: 'cello',
+        midi,
+        gain: 0.24 * gainScale,
+        attackSec: isPhase ? 0.055 : 0.085,
+        sustainSec: Math.max(0.15, decaySec * 0.65),
+        releaseSec: Math.max(0.18, decaySec * 0.4),
+        cutoffHz: 1100 * cutoffMult,
+        q: 1.4,
+        pan: VOICE_PAN.cello,
+      });
+      if (!sampledCello) {
+        const celloFreq = midiToFreq(midi);
+        playTone({
+          freq: celloFreq,
+          type: 'triangle',
+          gain: 0.13 * gainScale,
+          attackSec: isPhase ? 0.055 : 0.085,
+          decaySec: decaySec * 1.08,
+          cutoffHz: 380 * cutoffMult,
+          pan: VOICE_PAN.cello,
+        });
+        playTone({
+          freq: celloFreq,
+          type: 'sine',
+          gain: 0.11 * gainScale,
+          attackSec: isPhase ? 0.05 : 0.075,
+          decaySec: decaySec * 1.15,
+          cutoffHz: 320 * cutoffMult,
+          pan: VOICE_PAN.cello,
+        });
+        playTone({
+          freq: celloFreq,
+          type: 'sawtooth',
+          gain: 0.065 * gainScale,
+          attackSec: isPhase ? 0.06 : 0.09,
+          decaySec,
+          cutoffHz: 440 * cutoffMult,
+          filterType: 'bandpass',
+          q: 2.4,
+          pan: VOICE_PAN.cello,
+        });
+      }
+      if (withContrabass) {
+        const sampledSub = playSample({
+          instrument: 'contrabass',
+          midi: subMidi,
+          gain: 0.22 * gainScale,
+          attackSec: isPhase ? 0.065 : 0.095,
+          sustainSec: Math.max(0.18, decaySec * 0.7),
+          releaseSec: Math.max(0.2, decaySec * 0.42),
+          cutoffHz: 750 * cutoffMult,
+          q: 1.2,
+          pan: 0.58,
+        });
+        if (!sampledSub) {
+          const subFreq = midiToFreq(subMidi);
+          playTone({
+            freq: subFreq,
+            type: 'sawtooth',
+            gain: 0.075 * gainScale,
+            attackSec: isPhase ? 0.065 : 0.095,
+            decaySec: decaySec * 1.15,
+            cutoffHz: 230 * cutoffMult,
+            pan: 0.58,
+          });
+          playTone({
+            freq: subFreq,
+            type: 'sine',
+            gain: 0.11 * gainScale,
+            attackSec: 0.08,
+            decaySec: decaySec * 1.2,
+            cutoffHz: 200 * cutoffMult,
+            pan: 0.56,
+          });
+        }
+      }
+      return;
+    }
+
+    // Arco (bowed concert cello)
+    const sampledCello = playSample({
+      instrument: 'cello',
+      midi,
+      gain: 0.3 * gainScale,
+      attackSec: isPhase ? 0.025 : 0.048,
+      sustainSec: Math.max(0.14, decaySec * 0.65),
+      releaseSec: Math.max(0.16, decaySec * 0.38),
+      cutoffHz: 3600 * cutoffMult,
+      pan: VOICE_PAN.cello,
+    });
+    if (!sampledCello) {
+      const celloFreq = midiToFreq(midi);
+      playTone({
+        freq: celloFreq,
+        type: 'triangle',
+        gain: 0.19 * gainScale,
+        attackSec: isPhase ? 0.025 : 0.04,
+        decaySec,
+        cutoffHz: 560 * cutoffMult,
+        pan: VOICE_PAN.cello,
+      });
+      playTone({
+        freq: celloFreq,
+        type: 'sine',
+        gain: 0.14 * gainScale,
+        attackSec: isPhase ? 0.02 : 0.03,
+        decaySec: decaySec * 1.08,
+        cutoffHz: 420 * cutoffMult,
+        pan: VOICE_PAN.cello,
+      });
+    }
+    if (withContrabass) {
+      const sampledSub = playSample({
+        instrument: 'contrabass',
+        midi: subMidi,
+        gain: 0.28 * gainScale,
+        attackSec: isPhase ? 0.035 : 0.06,
+        sustainSec: Math.max(0.16, decaySec * 0.68),
+        releaseSec: Math.max(0.18, decaySec * 0.42),
+        cutoffHz: 2200 * cutoffMult,
+        pan: 0.58,
+      });
+      if (!sampledSub) {
+        const subFreq = midiToFreq(subMidi);
+        playTone({
+          freq: subFreq,
+          type: 'sawtooth',
+          gain: 0.11 * gainScale,
+          attackSec: isPhase ? 0.035 : 0.06,
+          decaySec: decaySec * 1.15,
+          cutoffHz: 320 * cutoffMult,
+          pan: 0.58,
+        });
+        playTone({
+          freq: subFreq,
+          type: 'sine',
+          gain: 0.14 * gainScale,
+          attackSec: 0.045,
+          decaySec: decaySec * 1.2,
+          cutoffHz: 240 * cutoffMult,
+          pan: 0.56,
+        });
+      }
+    }
+  }
+
+  function emitViolinVoice(
+    midi: number,
+    gainScale: number,
+    decaySec: number,
+    articulation: ArticulationId,
+    cutoffMult: number
+  ): void {
+    if (articulation === 'pizzicato') {
+      const pizzDur = Math.min(0.45, Math.max(0.12, decaySec * 0.42));
+      const sampled = playSample({
+        instrument: 'pizzicato',
+        midi,
+        gain: 0.27 * gainScale,
+        attackSec: 0.004,
+        sustainSec: pizzDur * 0.45,
+        releaseSec: pizzDur * 0.55,
+        cutoffHz: 4800 * cutoffMult,
+        cutoffEndHz: 1400,
+        pan: VOICE_PAN.violin,
+      });
+      if (!sampled) {
+        playTone({
+          freq: midiToFreq(midi),
+          type: 'triangle',
+          gain: 0.125 * gainScale,
+          attackSec: 0.004,
+          decaySec: pizzDur,
+          cutoffHz: 2800 * cutoffMult,
+          cutoffEndHz: 520,
+          q: 1.2,
+          pitchStartRatio: 1.05,
+          pitchDropSec: 0.024,
+          pan: VOICE_PAN.violin,
+        });
+      }
+      return;
+    }
+
+    if (articulation === 'con_sordino') {
+      const sampled = playSample({
+        instrument: 'violin',
+        midi,
+        gain: 0.2 * gainScale,
+        attackSec: 0.065,
+        sustainSec: Math.max(0.14, decaySec * 0.65),
+        releaseSec: Math.max(0.16, decaySec * 0.4),
+        cutoffHz: 1550 * cutoffMult,
+        q: 1.45,
+        pan: VOICE_PAN.violin,
+      });
+      if (!sampled) {
+        const violinFreq = midiToFreq(midi);
+        playTone({
+          freq: violinFreq,
+          type: 'triangle',
+          gain: 0.072 * gainScale,
+          attackSec: 0.065,
+          decaySec: decaySec * 1.1,
+          cutoffHz: 1150 * cutoffMult,
+          pan: VOICE_PAN.violin,
+        });
+        playTone({
+          freq: violinFreq,
+          type: 'sawtooth',
+          gain: 0.042 * gainScale,
+          attackSec: 0.07,
+          decaySec,
+          cutoffHz: 1050 * cutoffMult,
+          filterType: 'bandpass',
+          q: 2.6,
+          pan: VOICE_PAN.violin,
+        });
+      }
+      return;
+    }
+
+    const sampled = playSample({
+      instrument: 'violin',
+      midi,
+      gain: 0.25 * gainScale,
+      attackSec: 0.032,
+      sustainSec: Math.max(0.12, decaySec * 0.65),
+      releaseSec: Math.max(0.14, decaySec * 0.38),
+      cutoffHz: 5600 * cutoffMult,
+      pan: VOICE_PAN.violin,
+    });
+    if (!sampled) {
+      playTone({
+        freq: midiToFreq(midi),
+        type: 'triangle',
+        gain: 0.1 * gainScale,
+        attackSec: 0.025,
+        decaySec,
+        cutoffHz: 1850 * cutoffMult,
+        pan: VOICE_PAN.violin,
+      });
+    }
+  }
+
+  function emitFluteVoice(
+    midi: number,
+    gainScale: number,
+    decaySec: number,
+    articulation: ArticulationId,
+    cutoffMult: number,
+    withClarinet: boolean,
+    phraseGain: number
+  ): void {
+    const fluteGain = 0.09 * gainScale;
+    const reedMidi = midi - 12;
+
+    if (articulation === 'pizzicato') {
+      const shortDur = Math.min(0.28, Math.max(0.09, decaySec * 0.35));
+      const sampledFlute = playSample({
+        instrument: 'flute',
+        midi,
+        gain: 0.22 * gainScale,
+        attackSec: 0.008,
+        sustainSec: shortDur * 0.45,
+        releaseSec: shortDur * 0.55,
+        cutoffHz: 5600 * cutoffMult,
+        cutoffEndHz: 2200,
+        pan: VOICE_PAN.flute,
+      });
+      if (!sampledFlute) {
+        playTone({
+          freq: midiToFreq(midi),
+          type: 'sine',
+          gain: fluteGain * 1.05,
+          attackSec: 0.006,
+          decaySec: shortDur,
+          cutoffHz: 2900 * cutoffMult,
+          cutoffEndHz: 1200,
+          pan: VOICE_PAN.flute,
+        });
+      }
+      if (withClarinet) {
+        const sampledClar = playSample({
+          instrument: 'clarinet',
+          midi: reedMidi,
+          gain: 0.19 * gainScale,
+          attackSec: 0.008,
+          sustainSec: shortDur * 0.5,
+          releaseSec: shortDur * 0.55,
+          cutoffHz: 2800 * cutoffMult,
+          cutoffEndHz: 1050,
+          pan: -0.12,
+        });
+        if (!sampledClar) {
+          const reedFreq = midiToFreq(reedMidi);
+          playTone({
+            freq: reedFreq,
+            type: 'square',
+            gain: Math.min(0.08, fluteGain * 0.68),
+            attackSec: 0.008,
+            decaySec: shortDur * 1.05,
+            cutoffHz: 1350 * cutoffMult,
+            cutoffEndHz: 540,
+            pan: -0.12,
+          });
+          playTone({
+            freq: reedFreq,
+            type: 'triangle',
+            gain: 0.052 * phraseGain,
+            attackSec: 0.008,
+            decaySec: shortDur,
+            cutoffHz: 1100 * cutoffMult,
+            cutoffEndHz: 480,
+            pan: -0.12,
+          });
+        }
+      }
+      return;
+    }
+
+    if (articulation === 'con_sordino') {
+      const sampledFlute = playSample({
+        instrument: 'flute',
+        midi,
+        gain: 0.17 * gainScale,
+        attackSec: 0.065,
+        sustainSec: Math.max(0.14, decaySec * 0.65),
+        releaseSec: Math.max(0.16, decaySec * 0.42),
+        cutoffHz: 2100 * cutoffMult,
+        pan: VOICE_PAN.flute,
+      });
+      if (!sampledFlute) {
+        playTone({
+          freq: midiToFreq(midi),
+          type: 'sine',
+          gain: fluteGain * 0.72,
+          attackSec: 0.065,
+          decaySec: decaySec * 1.12,
+          cutoffHz: 1650 * cutoffMult,
+          pan: VOICE_PAN.flute,
+        });
+      }
+      if (withClarinet) {
+        const sampledClar = playSample({
+          instrument: 'clarinet',
+          midi: reedMidi,
+          gain: 0.16 * gainScale,
+          attackSec: 0.07,
+          sustainSec: Math.max(0.14, decaySec * 0.68),
+          releaseSec: Math.max(0.16, decaySec * 0.42),
+          cutoffHz: 1200 * cutoffMult,
+          pan: -0.12,
+        });
+        if (!sampledClar) {
+          const reedFreq = midiToFreq(reedMidi);
+          playTone({
+            freq: reedFreq,
+            type: 'square',
+            gain: Math.min(0.055, fluteGain * 0.52),
+            attackSec: 0.07,
+            decaySec: decaySec * 1.12,
+            cutoffHz: 720 * cutoffMult,
+            pan: -0.12,
+          });
+          playTone({
+            freq: reedFreq,
+            type: 'triangle',
+            gain: 0.04 * phraseGain,
+            attackSec: 0.075,
+            decaySec,
+            cutoffHz: 660 * cutoffMult,
+            pan: -0.12,
+          });
+        }
+      }
+      return;
+    }
+
+    const sampledFlute = playSample({
+      instrument: 'flute',
+      midi,
+      gain: 0.21 * gainScale,
+      attackSec: 0.035,
+      sustainSec: Math.max(0.14, decaySec * 0.65),
+      releaseSec: Math.max(0.15, decaySec * 0.38),
+      cutoffHz: 6800 * cutoffMult,
+      pan: VOICE_PAN.flute,
+    });
+    if (!sampledFlute) {
+      playTone({
+        freq: midiToFreq(midi),
+        type: 'sine',
+        gain: fluteGain,
+        attackSec: 0.035,
+        decaySec,
+        cutoffHz: 2600 * cutoffMult,
+        pan: VOICE_PAN.flute,
+      });
+    }
+    if (withClarinet) {
+      const sampledClar = playSample({
+        instrument: 'clarinet',
+        midi: reedMidi,
+        gain: 0.2 * gainScale,
+        attackSec: 0.04,
+        sustainSec: Math.max(0.15, decaySec * 0.68),
+        releaseSec: Math.max(0.16, decaySec * 0.4),
+        cutoffHz: 3200 * cutoffMult,
+        pan: -0.12,
+      });
+      if (!sampledClar) {
+        const reedFreq = midiToFreq(reedMidi);
+        playTone({
+          freq: reedFreq,
+          type: 'square',
+          gain: Math.min(0.085, fluteGain * 0.72),
+          attackSec: 0.04,
+          decaySec: decaySec * 1.12,
+          cutoffHz: 1050 * cutoffMult,
+          pan: -0.12,
+        });
+        playTone({
+          freq: reedFreq,
+          type: 'triangle',
+          gain: 0.055 * phraseGain,
+          attackSec: 0.045,
+          decaySec,
+          cutoffHz: 900 * cutoffMult,
+          pan: -0.12,
+        });
+      }
+    }
+  }
+
+  function emitHornVoice(
+    midi: number,
+    layerGainScale: number,
+    decaySec: number,
+    attackSec: number,
+    articulation: ArticulationId,
+    cutoffMult: number
+  ): void {
+    if (articulation === 'pizzicato') {
+      const shortDur = Math.min(0.45, Math.max(0.14, decaySec * 0.42));
+      const sampled = playSample({
+        instrument: 'horn',
+        midi,
+        gain: 0.24 * layerGainScale,
+        attackSec: 0.015,
+        sustainSec: shortDur * 0.45,
+        releaseSec: shortDur * 0.55,
+        cutoffHz: 2600 * cutoffMult,
+        cutoffEndHz: 950,
+        pan: VOICE_PAN.horn,
+      });
+      if (!sampled) {
+        playTone({
+          freq: midiToFreq(midi),
+          type: 'triangle',
+          gain: 0.135 * layerGainScale,
+          attackSec: 0.015,
+          decaySec: shortDur,
+          cutoffHz: 920 * cutoffMult,
+          cutoffEndHz: 380,
+          pan: VOICE_PAN.horn,
+        });
+      }
+      return;
+    }
+
+    if (articulation === 'con_sordino') {
+      const sampled = playSample({
+        instrument: 'horn',
+        midi,
+        gain: 0.18 * layerGainScale,
+        attackSec: attackSec + 0.04,
+        sustainSec: Math.max(0.18, decaySec * 0.65),
+        releaseSec: Math.max(0.18, decaySec * 0.42),
+        cutoffHz: 1050 * cutoffMult,
+        q: 1.4,
+        pan: VOICE_PAN.horn,
+      });
+      if (!sampled) {
+        playTone({
+          freq: midiToFreq(midi),
+          type: 'triangle',
+          gain: 0.088 * layerGainScale,
+          attackSec: attackSec + 0.04,
+          decaySec: decaySec * 1.1,
+          cutoffHz: Math.min(720 * cutoffMult, 520),
+          q: 1.3,
+          pan: VOICE_PAN.horn,
+        });
+      }
+      return;
+    }
+
+    const sampled = playSample({
+      instrument: 'horn',
+      midi,
+      gain: 0.23 * layerGainScale,
+      attackSec,
+      sustainSec: Math.max(0.16, decaySec * 0.65),
+      releaseSec: Math.max(0.18, decaySec * 0.4),
+      cutoffHz: 3200 * cutoffMult,
+      pan: VOICE_PAN.horn,
+    });
+    if (!sampled) {
+      playTone({
+        freq: midiToFreq(midi),
+        type: 'triangle',
+        gain: 0.13 * layerGainScale,
+        attackSec,
+        decaySec,
+        cutoffHz: 720 * cutoffMult,
+        pan: VOICE_PAN.horn,
+      });
+    }
+  }
+
+  function emitHarpVoice(
+    midi: number,
+    gainScale: number,
+    decaySec: number,
+    articulation: ArticulationId,
+    cutoffMult: number,
+    withCelesta: boolean
+  ): void {
+    const harpFreq = midiToFreq(midi);
+
+    if (articulation === 'pizzicato') {
+      const shortDur = Math.min(0.45, Math.max(0.14, decaySec * 0.55));
+      const sampledHarp = playSample({
+        instrument: 'harp',
+        midi,
+        gain: 0.24 * gainScale,
+        attackSec: 0.004,
+        sustainSec: shortDur * 0.45,
+        releaseSec: shortDur * 0.55,
+        cutoffHz: 4800 * cutoffMult,
+        cutoffEndHz: 1400,
+        pan: VOICE_PAN.harp,
+      });
+      if (!sampledHarp) {
+        playTone({
+          freq: harpFreq,
+          type: 'sine',
+          gain: 0.105 * gainScale,
+          attackSec: 0.004,
+          decaySec: shortDur,
+          cutoffHz: 2600 * cutoffMult,
+          cutoffEndHz: 750,
+          pan: VOICE_PAN.harp,
+        });
+      }
+      if (withCelesta) {
+        const sampledCel = playSample({
+          instrument: 'celesta',
+          midi: Math.min(96, midi + 12),
+          gain: 0.17 * gainScale,
+          attackSec: 0.004,
+          sustainSec: shortDur * 0.5,
+          releaseSec: shortDur * 0.6,
+          cutoffHz: 6200 * cutoffMult,
+          cutoffEndHz: 2200,
+          pan: -0.44,
+          startOffsetSec: 0.01,
+        });
+        if (!sampledCel) {
+          playTone({
+            freq: harpFreq,
+            type: 'triangle',
+            gain: 0.075 * gainScale,
+            attackSec: 0.004,
+            decaySec: shortDur * 1.2,
+            cutoffHz: 2800 * cutoffMult,
+            cutoffEndHz: 900,
+            pan: -0.44,
+            startOffsetSec: 0.01,
+          });
+          playTone({
+            freq: harpFreq * 2.756,
+            type: 'sine',
+            gain: 0.038 * gainScale,
+            attackSec: 0.004,
+            decaySec: shortDur * 0.75,
+            cutoffHz: 3100 * cutoffMult,
+            cutoffEndHz: 1100,
+            pan: -0.4,
+            startOffsetSec: 0.01,
+          });
+        }
+      }
+      return;
+    }
+
+    if (articulation === 'con_sordino') {
+      const sampledHarp = playSample({
+        instrument: 'harp',
+        midi,
+        gain: 0.18 * gainScale,
+        attackSec: 0.014,
+        sustainSec: Math.max(0.2, decaySec * 0.5),
+        releaseSec: Math.max(0.18, decaySec * 0.4),
+        cutoffHz: 2100 * cutoffMult,
+        pan: VOICE_PAN.harp,
+      });
+      if (!sampledHarp) {
+        playTone({
+          freq: harpFreq,
+          type: 'sine',
+          gain: 0.075 * gainScale,
+          attackSec: 0.016,
+          decaySec: Math.max(0.28, decaySec * 0.72),
+          cutoffHz: 1400 * cutoffMult,
+          pan: VOICE_PAN.harp,
+        });
+      }
+      if (withCelesta) {
+        const sampledCel = playSample({
+          instrument: 'celesta',
+          midi: Math.min(96, midi + 12),
+          gain: 0.14 * gainScale,
+          attackSec: 0.012,
+          sustainSec: Math.max(0.22, decaySec * 0.55),
+          releaseSec: Math.max(0.22, decaySec * 0.45),
+          cutoffHz: 2800 * cutoffMult,
+          pan: -0.44,
+          startOffsetSec: 0.01,
+        });
+        if (!sampledCel) {
+          playTone({
+            freq: harpFreq,
+            type: 'triangle',
+            gain: 0.055 * gainScale,
+            attackSec: 0.012,
+            decaySec: Math.max(0.32, decaySec * 0.9),
+            cutoffHz: 1750 * cutoffMult,
+            pan: -0.44,
+            startOffsetSec: 0.01,
+          });
+          playTone({
+            freq: harpFreq * 2.756,
+            type: 'sine',
+            gain: 0.025 * gainScale,
+            attackSec: 0.01,
+            decaySec: Math.max(0.2, decaySec * 0.5),
+            cutoffHz: 2000 * cutoffMult,
+            pan: -0.4,
+            startOffsetSec: 0.01,
+          });
+        }
+      }
+      return;
+    }
+
+    const sampledHarp = playSample({
+      instrument: 'harp',
+      midi,
+      gain: 0.23 * gainScale,
+      attackSec: 0.005,
+      sustainSec: Math.max(0.22, decaySec * 0.6),
+      releaseSec: Math.max(0.22, decaySec * 0.5),
+      cutoffHz: 6000 * cutoffMult,
+      pan: VOICE_PAN.harp,
+    });
+    if (!sampledHarp) {
+      playTone({
+        freq: harpFreq,
+        type: 'sine',
+        gain: 0.1 * gainScale,
+        attackSec: 0.008,
+        decaySec,
+        cutoffHz: 2900 * cutoffMult,
+        pan: VOICE_PAN.harp,
+      });
+    }
+    if (withCelesta) {
+      const sampledCel = playSample({
+        instrument: 'celesta',
+        midi: Math.min(96, midi + 12),
+        gain: 0.18 * gainScale,
+        attackSec: 0.005,
+        sustainSec: Math.max(0.24, decaySec * 0.65),
+        releaseSec: Math.max(0.28, decaySec * 0.55),
+        cutoffHz: 7200 * cutoffMult,
+        pan: -0.44,
+        startOffsetSec: 0.01,
+      });
+      if (!sampledCel) {
+        playTone({
+          freq: harpFreq,
+          type: 'triangle',
+          gain: 0.075 * gainScale,
+          attackSec: 0.005,
+          decaySec: Math.max(0.45, decaySec * 1.25),
+          cutoffHz: 3200 * cutoffMult,
+          pan: -0.44,
+          startOffsetSec: 0.01,
+        });
+        playTone({
+          freq: harpFreq * 2.756,
+          type: 'sine',
+          gain: 0.042 * gainScale,
+          attackSec: 0.004,
+          decaySec: Math.max(0.24, decaySec * 0.7),
+          cutoffHz: 3400 * cutoffMult,
+          pan: -0.4,
+          startOffsetSec: 0.01,
+        });
+      }
+    }
+  }
+
   return {
     async setEnabled(on: boolean): Promise<void> {
       enabled = Boolean(on);
@@ -442,8 +1468,11 @@ export function createOrchestraSynth(): OrchestraSynth {
       const activeCtx = ensureContext();
       if (!activeCtx) return;
 
+      // Lazily load and decode orchestral MP3 buffers on first enable (non-blocking)
+      void sampler.load(activeCtx);
+
       if (masterGain) {
-        masterGain.gain.setTargetAtTime(0.34, activeCtx.currentTime, 0.04);
+        masterGain.gain.setTargetAtTime(0.42, activeCtx.currentTime, 0.04);
       }
       if (activeCtx.state === 'suspended') {
         try {
@@ -471,6 +1500,14 @@ export function createOrchestraSynth(): OrchestraSynth {
       if (ctx) {
         applyHall(hallId);
       }
+    },
+
+    getSampleStatus(): SamplerLoadState {
+      return sampler.getStatus();
+    },
+
+    onSampleStatusChange(listener: (status: SamplerLoadState) => void): () => void {
+      return sampler.onStatusChange(listener);
     },
 
     triggerStep(step: number, measure: number, state: GameState): void {
@@ -514,23 +1551,69 @@ export function createOrchestraSynth(): OrchestraSynth {
       const harpSteps = useLegacyFormMode ? getFormVoiceSteps(formId, 'harp', m) : [];
 
       const melodicEnsembleActive = (voices.cello ?? 0) >= 1 || (voices.violin ?? 0) >= 1;
+      const fullEnsembleActive = (voices.violin ?? 0) >= 1 || (voices.flute ?? 0) >= 1;
 
-      // 1. Pulse Metronome (muted when metronomeClickMuted is on; automatically softened once strings enter)
+      const pieceKey = getPieceKeySignature(pieceId);
+      const motifKey: PieceKeySignature = useLegacyFormMode
+        ? mode
+        : {
+            tonicMidi: shiftMidiForMode(pieceKey.tonicMidi, mode.id),
+            scaleSemitones: pieceKey.scaleSemitones,
+          };
+
+      // 0. Chamber Piano (active from minute 1 on all 8 classical pieces whenever any voice is active!)
+      if (!useLegacyFormMode && activeVoiceCount >= 1) {
+        const pianoEvent = getPiecePianoEvent(pieceId, m, s);
+        if (pianoEvent) {
+          const pianoDuck = fullEnsembleActive ? 0.78 : melodicEnsembleActive ? 0.88 : 1.0;
+          const baseGain = 0.24 * (pianoEvent.gainMult ?? 1.0) * phraseGain * pianoDuck;
+          const durSec = stepSec * (pianoEvent.decayMult ?? 4.5);
+          const cutoffMult = pianoEvent.cutoffMult ?? 1.0;
+          const primaryMidi = shiftMidiForMode(pianoEvent.midi, mode.id);
+          emitPianoNote(primaryMidi, baseGain, durSec, articulation, cutoffMult);
+          if (pianoEvent.extraMidis) {
+            for (const extraMidi of pianoEvent.extraMidis) {
+              emitPianoNote(
+                shiftMidiForMode(extraMidi, mode.id),
+                baseGain * 0.72,
+                durSec * 0.95,
+                articulation,
+                cutoffMult * 0.95
+              );
+            }
+          }
+        }
+      }
+
+      // 1. Pulse Metronome (recorded Woodblock sample; muted if metronomeClickMuted, softened once strings enter)
       if ((voices.metronome ?? 0) >= 1 && !state.metronomeClickMuted && metroSteps.includes(s)) {
         const isDownbeat = s === 0;
         const metroSoftScale = melodicEnsembleActive ? 0.35 : 1.0;
-        playTone({
-          freq: isDownbeat ? midiToFreq(mode.tonicMidi + 12) : midiToFreq(mode.tonicMidi + 7),
-          type: 'triangle',
-          gain: (isDownbeat ? 0.08 : 0.045) * metroSoftScale * phraseGain,
-          attackSec: 0.004,
-          decaySec: Math.min(0.08, stepSec * 0.45),
-          cutoffHz: isDownbeat ? 1500 : 1100,
+        const woodMidi = isDownbeat ? 76 : 71;
+        const sampled = playSample({
+          instrument: 'woodblock',
+          midi: woodMidi,
+          gain: (isDownbeat ? 0.14 : 0.085) * metroSoftScale * phraseGain,
+          attackSec: 0.003,
+          sustainSec: 0.03,
+          releaseSec: 0.07,
+          cutoffHz: isDownbeat ? 2800 : 2100,
           pan: VOICE_PAN.metronome,
         });
+        if (!sampled) {
+          playTone({
+            freq: isDownbeat ? midiToFreq(mode.tonicMidi + 12) : midiToFreq(mode.tonicMidi + 7),
+            type: 'triangle',
+            gain: (isDownbeat ? 0.08 : 0.045) * metroSoftScale * phraseGain,
+            attackSec: 0.004,
+            decaySec: Math.min(0.08, stepSec * 0.45),
+            cutoffHz: isDownbeat ? 1500 : 1100,
+            pan: VOICE_PAN.metronome,
+          });
+        }
       }
 
-      // 2. Chamber Cello
+      // 2. Chamber Cello (+ Contrabass 16' Chair)
       const celloEvent: PieceNoteEvent | null =
         (voices.cello ?? 0) >= 1
           ? useLegacyFormMode
@@ -547,184 +1630,38 @@ export function createOrchestraSynth(): OrchestraSynth {
                     degree = chordRoot + (PHASE_CELLO[idx] ?? 0);
                     decayMult = 2.4;
                   }
-                  return { degree, decayMult, absoluteDegree: true };
+                  return { midi: scaleMidi(mode, degree, -1), decayMult };
                 })()
               : null
             : getPieceVoiceEvent(pieceId, 'cello', m, s)
           : null;
 
       if (celloEvent) {
-        const baseDegree = celloEvent.absoluteDegree ? celloEvent.degree : chordRoot + celloEvent.degree;
-        const octave = -1 + (celloEvent.octaveOffset ?? 0);
-        const semitone = celloEvent.semitoneOffset ?? 0;
-        const decayMult = celloEvent.decayMult ?? 6.5;
+        const celloMidi = useLegacyFormMode
+          ? celloEvent.midi
+          : shiftMidiForMode(celloEvent.midi, mode.id);
+        const decaySec = stepSec * (celloEvent.decayMult ?? 6.5);
         const gainScale = (celloEvent.gainMult ?? 1.0) * phraseGain;
         const cutoffMult = celloEvent.cutoffMult ?? 1.0;
-        const celloMidi = scaleMidi(mode, baseDegree, octave) + semitone;
-        const celloFreq = midiToFreq(celloMidi);
-        const subFreq = midiToFreq(scaleMidi(mode, baseDegree, octave - 1) + semitone);
         const isPhase = useLegacyFormMode && formId === 'minimalist_phase';
+        const hasContrabass = isChairEngaged(state, 'contrabass');
 
-        if (articulation === 'pizzicato') {
-          const pizzDecay = Math.min(stepSec * 2.2, Math.max(0.14, stepSec * decayMult * 0.45));
-          playTone({
-            freq: celloFreq,
-            type: 'triangle',
-            gain: 0.21 * gainScale,
-            attackSec: 0.004,
-            decaySec: pizzDecay,
-            cutoffHz: 1450 * cutoffMult,
-            cutoffEndHz: 260,
-            q: 1.1,
-            pitchStartRatio: 1.045,
-            pitchDropSec: 0.032,
-            pan: VOICE_PAN.cello,
-          });
-          playTone({
-            freq: celloFreq,
-            type: 'sine',
-            gain: 0.15 * gainScale,
-            attackSec: 0.004,
-            decaySec: pizzDecay * 1.15,
-            cutoffHz: 520 * cutoffMult,
-            cutoffEndHz: 220,
-            pitchStartRatio: 1.03,
-            pitchDropSec: 0.025,
-            pan: VOICE_PAN.cello,
-          });
-          if (isChairEngaged(state, 'contrabass')) {
-            playTone({
-              freq: subFreq,
-              type: 'sawtooth',
-              gain: 0.12 * gainScale,
-              attackSec: 0.005,
-              decaySec: pizzDecay * 1.1,
-              cutoffHz: 680 * cutoffMult,
-              cutoffEndHz: 160,
-              pitchStartRatio: 1.04,
-              pitchDropSec: 0.035,
-              pan: 0.58,
-            });
-            playTone({
-              freq: subFreq,
-              type: 'sine',
-              gain: 0.14 * gainScale,
-              attackSec: 0.005,
-              decaySec: pizzDecay * 1.25,
-              cutoffHz: 280 * cutoffMult,
-              cutoffEndHz: 140,
-              pitchStartRatio: 1.025,
-              pitchDropSec: 0.028,
-              pan: 0.56,
-            });
-          }
-        } else if (articulation === 'con_sordino') {
-          playTone({
-            freq: celloFreq,
-            type: 'triangle',
-            gain: 0.13 * gainScale,
-            attackSec: isPhase ? 0.055 : 0.085,
-            decaySec: stepSec * (decayMult + 0.4),
-            cutoffHz: 380 * cutoffMult,
-            pan: VOICE_PAN.cello,
-          });
-          playTone({
-            freq: celloFreq,
-            type: 'sine',
-            gain: 0.11 * gainScale,
-            attackSec: isPhase ? 0.05 : 0.075,
-            decaySec: stepSec * (decayMult + 0.8),
-            cutoffHz: 320 * cutoffMult,
-            pan: VOICE_PAN.cello,
-          });
-          playTone({
-            freq: celloFreq,
-            type: 'sawtooth',
-            gain: 0.065 * gainScale,
-            attackSec: isPhase ? 0.06 : 0.09,
-            decaySec: stepSec * decayMult,
-            cutoffHz: 440 * cutoffMult,
-            filterType: 'bandpass',
-            q: 2.4,
-            pan: VOICE_PAN.cello,
-          });
-          if (isChairEngaged(state, 'contrabass')) {
-            playTone({
-              freq: subFreq,
-              type: 'sawtooth',
-              gain: 0.075 * gainScale,
-              attackSec: isPhase ? 0.065 : 0.095,
-              decaySec: stepSec * (decayMult + 1.0),
-              cutoffHz: 230 * cutoffMult,
-              pan: 0.58,
-            });
-            playTone({
-              freq: subFreq,
-              type: 'sine',
-              gain: 0.11 * gainScale,
-              attackSec: 0.08,
-              decaySec: stepSec * (decayMult + 1.2),
-              cutoffHz: 200 * cutoffMult,
-              pan: 0.56,
-            });
-          }
-        } else {
-          playTone({
-            freq: celloFreq,
-            type: 'triangle',
-            gain: 0.19 * gainScale,
-            attackSec: isPhase ? 0.025 : 0.04,
-            decaySec: stepSec * decayMult,
-            cutoffHz: 560 * cutoffMult,
-            pan: VOICE_PAN.cello,
-          });
-          playTone({
-            freq: celloFreq,
-            type: 'sine',
-            gain: 0.14 * gainScale,
-            attackSec: isPhase ? 0.02 : 0.03,
-            decaySec: stepSec * (decayMult + 0.5),
-            cutoffHz: 420 * cutoffMult,
-            pan: VOICE_PAN.cello,
-          });
-          if (isChairEngaged(state, 'contrabass')) {
-            playTone({
-              freq: subFreq,
-              type: 'sawtooth',
-              gain: 0.11 * gainScale,
-              attackSec: isPhase ? 0.035 : 0.06,
-              decaySec: stepSec * (decayMult + 1.0),
-              cutoffHz: 320 * cutoffMult,
-              pan: 0.58,
-            });
-            playTone({
-              freq: subFreq,
-              type: 'sine',
-              gain: 0.14 * gainScale,
-              attackSec: 0.045,
-              decaySec: stepSec * (decayMult + 1.2),
-              cutoffHz: 240 * cutoffMult,
-              pan: 0.56,
-            });
-          }
-        }
+        emitCelloVoice(celloMidi, gainScale, decaySec, articulation, cutoffMult, isPhase, hasContrabass);
 
-        if (celloEvent.extraDegrees) {
-          for (const extraDeg of celloEvent.extraDegrees) {
-            const extraFreq = midiToFreq(scaleMidi(mode, chordRoot + extraDeg, octave) + semitone);
-            playTone({
-              freq: extraFreq,
-              type: 'triangle',
-              gain: (articulation === 'con_sordino' ? 0.08 : 0.11) * gainScale,
-              attackSec: articulation === 'pizzicato' ? 0.005 : 0.045,
-              decaySec:
-                articulation === 'pizzicato'
-                  ? Math.min(stepSec * 2.0, Math.max(0.12, stepSec * decayMult * 0.45))
-                  : stepSec * decayMult,
-              cutoffHz: (articulation === 'con_sordino' ? 420 : 620) * cutoffMult,
-              ...(articulation === 'pizzicato' ? { cutoffEndHz: 240 } : {}),
-              pan: VOICE_PAN.cello * 0.85,
-            });
+        if (celloEvent.extraMidis) {
+          for (const extraMidi of celloEvent.extraMidis) {
+            const shiftedExtra = useLegacyFormMode
+              ? extraMidi
+              : shiftMidiForMode(extraMidi, mode.id);
+            emitCelloVoice(
+              shiftedExtra,
+              gainScale * 0.62,
+              decaySec,
+              articulation,
+              cutoffMult,
+              isPhase,
+              false
+            );
           }
         }
       }
@@ -750,73 +1687,24 @@ export function createOrchestraSynth(): OrchestraSynth {
                     degree = chordRoot + PHASE_VIOLIN[idx];
                     decayMult = 1.8;
                   }
-                  return { degree, decayMult, absoluteDegree: true };
+                  return { midi: scaleMidi(mode, degree, 0), decayMult };
                 })()
               : null
             : getPieceVoiceEvent(pieceId, 'violin', m, s)
           : null;
 
       if (violinEvent) {
-        const baseDegree = violinEvent.absoluteDegree
-          ? violinEvent.degree
-          : chordRoot + violinEvent.degree;
-        const octave = violinEvent.octaveOffset ?? 0;
-        const semitone = violinEvent.semitoneOffset ?? 0;
-        const decayMult = violinEvent.decayMult ?? 2.4;
+        const violinMidi = useLegacyFormMode
+          ? violinEvent.midi
+          : shiftMidiForMode(violinEvent.midi, mode.id);
+        const decaySec = stepSec * (violinEvent.decayMult ?? 2.4);
         const gainScale = (violinEvent.gainMult ?? 1.0) * phraseGain;
         const cutoffMult = violinEvent.cutoffMult ?? 1.0;
-        const violinFreq = midiToFreq(scaleMidi(mode, baseDegree, octave) + semitone);
 
-        if (articulation === 'pizzicato') {
-          const pizzDecay = Math.min(stepSec * 1.35, Math.max(0.09, stepSec * decayMult * 0.42));
-          playTone({
-            freq: violinFreq,
-            type: 'triangle',
-            gain: 0.125 * gainScale,
-            attackSec: 0.004,
-            decaySec: pizzDecay,
-            cutoffHz: 2800 * cutoffMult,
-            cutoffEndHz: 520,
-            q: 1.2,
-            pitchStartRatio: 1.05,
-            pitchDropSec: 0.024,
-            pan: VOICE_PAN.violin,
-          });
-        } else if (articulation === 'con_sordino') {
-          playTone({
-            freq: violinFreq,
-            type: 'triangle',
-            gain: 0.072 * gainScale,
-            attackSec: 0.065,
-            decaySec: stepSec * (decayMult + 0.3),
-            cutoffHz: 1150 * cutoffMult,
-            pan: VOICE_PAN.violin,
-          });
-          playTone({
-            freq: violinFreq,
-            type: 'sawtooth',
-            gain: 0.042 * gainScale,
-            attackSec: 0.07,
-            decaySec: stepSec * decayMult,
-            cutoffHz: 1050 * cutoffMult,
-            filterType: 'bandpass',
-            q: 2.6,
-            pan: VOICE_PAN.violin,
-          });
-        } else {
-          playTone({
-            freq: violinFreq,
-            type: 'triangle',
-            gain: 0.1 * gainScale,
-            attackSec: 0.025,
-            decaySec: stepSec * decayMult,
-            cutoffHz: 1850 * cutoffMult,
-            pan: VOICE_PAN.violin,
-          });
-        }
+        emitViolinVoice(violinMidi, gainScale, decaySec, articulation, cutoffMult);
       }
 
-      // 4. Concert Flute
+      // 4. Concert Flute (+ Chalumeau Clarinet Chair)
       const fluteEvent: PieceNoteEvent | null =
         (voices.flute ?? 0) >= 1
           ? useLegacyFormMode
@@ -843,212 +1731,90 @@ export function createOrchestraSynth(): OrchestraSynth {
                     gainMult = polyrhythm ? 1.22 : 1.0;
                     decayMult = 2.5;
                   }
-                  return { degree, gainMult, decayMult, absoluteDegree: true };
+                  return { midi: scaleMidi(mode, degree, 1), gainMult, decayMult };
                 })()
               : null
             : getPieceVoiceEvent(pieceId, 'flute', m, s)
           : null;
 
       if (fluteEvent) {
-        const baseDegree = fluteEvent.absoluteDegree
-          ? fluteEvent.degree
-          : chordRoot + fluteEvent.degree;
-        const octave = 1 + (fluteEvent.octaveOffset ?? 0);
-        const semitone = fluteEvent.semitoneOffset ?? 0;
-        const decayMult = fluteEvent.decayMult ?? 3.4;
-        const fluteGain = 0.09 * (fluteEvent.gainMult ?? 1.0) * phraseGain;
+        const fluteMidi = useLegacyFormMode
+          ? fluteEvent.midi
+          : shiftMidiForMode(fluteEvent.midi, mode.id);
+        const decaySec = stepSec * (fluteEvent.decayMult ?? 3.4);
+        const gainScale = (fluteEvent.gainMult ?? 1.0) * phraseGain;
         const cutoffMult = fluteEvent.cutoffMult ?? 1.0;
-        const fluteFreq = midiToFreq(scaleMidi(mode, baseDegree, octave) + semitone);
-        const reedFreq = midiToFreq(scaleMidi(mode, baseDegree, octave - 1) + semitone);
+        const hasClarinet = isChairEngaged(state, 'clarinet');
 
-        if (articulation === 'pizzicato') {
-          playTone({
-            freq: fluteFreq,
-            type: 'sine',
-            gain: fluteGain * 1.05,
-            attackSec: 0.006,
-            decaySec: Math.min(stepSec * 1.15, stepSec * decayMult * 0.35),
-            cutoffHz: 2900 * cutoffMult,
-            cutoffEndHz: 1200,
-            pan: VOICE_PAN.flute,
-          });
-          if (isChairEngaged(state, 'clarinet')) {
-            playTone({
-              freq: reedFreq,
-              type: 'square',
-              gain: Math.min(0.08, fluteGain * 0.68),
-              attackSec: 0.008,
-              decaySec: Math.min(stepSec * 1.2, stepSec * decayMult * 0.38),
-              cutoffHz: 1350 * cutoffMult,
-              cutoffEndHz: 540,
-              pan: -0.12,
-            });
-            playTone({
-              freq: reedFreq,
-              type: 'triangle',
-              gain: 0.052 * phraseGain,
-              attackSec: 0.008,
-              decaySec: Math.min(stepSec * 1.1, stepSec * decayMult * 0.35),
-              cutoffHz: 1100 * cutoffMult,
-              cutoffEndHz: 480,
-              pan: -0.12,
-            });
-          }
-        } else if (articulation === 'con_sordino') {
-          playTone({
-            freq: fluteFreq,
-            type: 'sine',
-            gain: fluteGain * 0.72,
-            attackSec: 0.065,
-            decaySec: stepSec * (decayMult + 0.4),
-            cutoffHz: 1650 * cutoffMult,
-            pan: VOICE_PAN.flute,
-          });
-          if (isChairEngaged(state, 'clarinet')) {
-            playTone({
-              freq: reedFreq,
-              type: 'square',
-              gain: Math.min(0.055, fluteGain * 0.52),
-              attackSec: 0.07,
-              decaySec: stepSec * (decayMult + 0.4),
-              cutoffHz: 720 * cutoffMult,
-              pan: -0.12,
-            });
-            playTone({
-              freq: reedFreq,
-              type: 'triangle',
-              gain: 0.04 * phraseGain,
-              attackSec: 0.075,
-              decaySec: stepSec * decayMult,
-              cutoffHz: 660 * cutoffMult,
-              pan: -0.12,
-            });
-          }
-        } else {
-          playTone({
-            freq: fluteFreq,
-            type: 'sine',
-            gain: fluteGain,
-            attackSec: 0.035,
-            decaySec: stepSec * decayMult,
-            cutoffHz: 2600 * cutoffMult,
-            pan: VOICE_PAN.flute,
-          });
-          if (isChairEngaged(state, 'clarinet')) {
-            playTone({
-              freq: reedFreq,
-              type: 'square',
-              gain: Math.min(0.085, fluteGain * 0.72),
-              attackSec: 0.04,
-              decaySec: stepSec * (decayMult + 0.4),
-              cutoffHz: 1050 * cutoffMult,
-              pan: -0.12,
-            });
-            playTone({
-              freq: reedFreq,
-              type: 'triangle',
-              gain: 0.055 * phraseGain,
-              attackSec: 0.045,
-              decaySec: stepSec * decayMult,
-              cutoffHz: 900 * cutoffMult,
-              pan: -0.12,
-            });
-          }
-        }
+        emitFluteVoice(
+          fluteMidi,
+          gainScale,
+          decaySec,
+          articulation,
+          cutoffMult,
+          hasClarinet,
+          phraseGain
+        );
       }
 
-      // 5. French Horn
+      // 5. French Horn (+ Stopped Horn Echo Motif)
       const hornEvent: PieceNoteEvent | null =
         (voices.horn ?? 0) >= 1
           ? useLegacyFormMode
             ? hornSteps.includes(s)
-              ? {
-                  degree:
+              ? (() => {
+                  const degree =
                     formId === 'passacaglia'
                       ? 0
                       : formId === 'minimalist_phase'
                         ? chordRoot + (m % 2 === 0 ? 0 : 4)
                         : s === 0
                           ? chordRoot
-                          : chordRoot + 2,
-                  decayMult:
-                    formId === 'passacaglia' ? 13.5 : formId === 'minimalist_phase' ? 8.0 : 6.0,
-                  absoluteDegree: true,
-                }
+                          : chordRoot + 2;
+                  const midi =
+                    formId === 'passacaglia'
+                      ? scaleMidi(mode, 0, -1)
+                      : scaleMidi(mode, degree, -1) + 7;
+                  const decayMult =
+                    formId === 'passacaglia' ? 13.5 : formId === 'minimalist_phase' ? 8.0 : 6.0;
+                  return { midi, decayMult };
+                })()
               : null
             : getPieceVoiceEvent(pieceId, 'horn', m, s)
           : null;
 
       if (hornEvent) {
-        const baseDegree = hornEvent.absoluteDegree
-          ? hornEvent.degree
-          : chordRoot + hornEvent.degree;
-        const semitone = hornEvent.semitoneOffset ?? 0;
-        const octave = -1 + (hornEvent.octaveOffset ?? 0);
-        let freq: number;
-        let attackSec = 0.06;
-        const decayMult = hornEvent.decayMult ?? 6.0;
-        let cutoffHz = 720 * (hornEvent.cutoffMult ?? 1.0);
+        const hornMidi = useLegacyFormMode
+          ? hornEvent.midi
+          : shiftMidiForMode(hornEvent.midi, mode.id);
+        const decaySec = stepSec * (hornEvent.decayMult ?? 6.0);
         const gainScale = (hornEvent.gainMult ?? 1.0) * phraseGain;
+        const cutoffMult = hornEvent.cutoffMult ?? 1.0;
+        const attackSec =
+          useLegacyFormMode && formId === 'passacaglia'
+            ? 0.08
+            : useLegacyFormMode && formId === 'minimalist_phase'
+              ? 0.12
+              : 0.06;
 
-        if (useLegacyFormMode && formId === 'passacaglia') {
-          freq = midiToFreq(scaleMidi(mode, 0, -1));
-          attackSec = 0.08;
-          cutoffHz = 680;
-        } else if (useLegacyFormMode && formId === 'minimalist_phase') {
-          freq = midiToFreq(scaleMidi(mode, baseDegree, -1) + 7);
-          attackSec = 0.12;
-        } else if (useLegacyFormMode) {
-          freq = midiToFreq(scaleMidi(mode, baseDegree, -1) + 7);
-        } else {
-          freq = midiToFreq(scaleMidi(mode, baseDegree, octave) + semitone);
-        }
-
-        const emitHornVoice = (hornFreq: number, layerGainScale: number): void => {
-          if (articulation === 'pizzicato') {
-            playTone({
-              freq: hornFreq,
-              type: 'triangle',
-              gain: 0.135 * layerGainScale,
-              attackSec: 0.015,
-              decaySec: Math.min(stepSec * 2.2, stepSec * decayMult * 0.42),
-              cutoffHz: 920 * (hornEvent.cutoffMult ?? 1.0),
-              cutoffEndHz: 380,
-              pan: VOICE_PAN.horn,
-            });
-          } else if (articulation === 'con_sordino') {
-            playTone({
-              freq: hornFreq,
-              type: 'triangle',
-              gain: 0.088 * layerGainScale,
-              attackSec: attackSec + 0.04,
-              decaySec: stepSec * (decayMult + 0.5),
-              cutoffHz: Math.min(cutoffHz, 520),
-              q: 1.3,
-              pan: VOICE_PAN.horn,
-            });
-          } else {
-            playTone({
-              freq: hornFreq,
-              type: 'triangle',
-              gain: 0.13 * layerGainScale,
+        emitHornVoice(hornMidi, gainScale, decaySec, attackSec, articulation, cutoffMult);
+        if (hornEvent.extraMidis) {
+          for (const extraMidi of hornEvent.extraMidis) {
+            const shiftedExtra = useLegacyFormMode
+              ? extraMidi
+              : shiftMidiForMode(extraMidi, mode.id);
+            emitHornVoice(
+              shiftedExtra,
+              gainScale * 0.65,
+              decaySec,
               attackSec,
-              decaySec: stepSec * decayMult,
-              cutoffHz,
-              pan: VOICE_PAN.horn,
-            });
-          }
-        };
-
-        emitHornVoice(freq, gainScale);
-        if (hornEvent.extraDegrees) {
-          for (const extraDeg of hornEvent.extraDegrees) {
-            const extraFreq = midiToFreq(scaleMidi(mode, chordRoot + extraDeg, octave) + semitone);
-            emitHornVoice(extraFreq, gainScale * 0.65);
+              articulation,
+              cutoffMult
+            );
           }
         }
         if (isMotifEngaged(state, 'stopped_horn_echo')) {
-          playMutedHornEcho(freq, stepSec * 2, gainScale, stepSec * 4.5);
+          playMutedHornEcho(hornMidi, stepSec * 2, gainScale, stepSec * 4.5);
         }
       } else if (
         isMotifEngaged(state, 'stopped_horn_echo') &&
@@ -1057,11 +1823,11 @@ export function createOrchestraSynth(): OrchestraSynth {
         s === stepsPerBar - 4 &&
         bar % 2 === 1
       ) {
-        const distantFreq = midiToFreq(scaleMidi(mode, chordRoot + 4, -1) + 7);
-        playMutedHornEcho(distantFreq, 0, 0.78 * phraseGain, stepSec * 5.0);
+        const distantMidi = scaleMidi(motifKey, chordRoot + 4, -1) + 7;
+        playMutedHornEcho(distantMidi, 0, 0.78 * phraseGain, stepSec * 5.0);
       }
 
-      // 6. Harp & Timpani
+      // 6. Harp & Timpani (+ Celesta Bell-Plate Chair)
       const harpEvent: PieceNoteEvent | null =
         (voices.harp ?? 0) >= 1
           ? useLegacyFormMode
@@ -1078,151 +1844,84 @@ export function createOrchestraSynth(): OrchestraSynth {
                     const idx = harpSteps.indexOf(s) % PHASE_HARP.length;
                     degree = chordRoot + PHASE_HARP[idx];
                   }
-                  return { degree, decayMult: 3.2, absoluteDegree: true };
+                  return { midi: scaleMidi(mode, degree, 1), decayMult: 3.2 };
                 })()
               : null
             : getPieceVoiceEvent(pieceId, 'harp', m, s)
           : null;
 
       if (harpEvent) {
-        const baseDegree = harpEvent.absoluteDegree
-          ? harpEvent.degree
-          : chordRoot + harpEvent.degree;
-        const octave = 1 + (harpEvent.octaveOffset ?? 0);
-        const semitone = harpEvent.semitoneOffset ?? 0;
-        const decayMult = harpEvent.decayMult ?? 3.2;
+        const harpMidi = useLegacyFormMode
+          ? harpEvent.midi
+          : shiftMidiForMode(harpEvent.midi, mode.id);
+        const decaySec = stepSec * (harpEvent.decayMult ?? 3.2);
         const gainScale = (harpEvent.gainMult ?? 1.0) * phraseGain;
         const cutoffMult = harpEvent.cutoffMult ?? 1.0;
-        const harpFreq = midiToFreq(scaleMidi(mode, baseDegree, octave) + semitone);
+        const hasCelesta = isChairEngaged(state, 'celesta');
 
-        if (articulation === 'pizzicato') {
-          playTone({
-            freq: harpFreq,
-            type: 'sine',
-            gain: 0.105 * gainScale,
-            attackSec: 0.004,
-            decaySec: Math.min(stepSec * 1.45, stepSec * decayMult * 0.55),
-            cutoffHz: 2600 * cutoffMult,
-            cutoffEndHz: 750,
-            pan: VOICE_PAN.harp,
-          });
-          if (isChairEngaged(state, 'celesta')) {
-            playTone({
-              freq: harpFreq,
-              type: 'triangle',
-              gain: 0.075 * gainScale,
-              attackSec: 0.004,
-              decaySec: stepSec * 1.8,
-              cutoffHz: 2800 * cutoffMult,
-              cutoffEndHz: 900,
-              pan: -0.44,
-              startOffsetSec: 0.01,
-            });
-            playTone({
-              freq: harpFreq * 2.756,
-              type: 'sine',
-              gain: 0.038 * gainScale,
-              attackSec: 0.004,
-              decaySec: stepSec * 1.0,
-              cutoffHz: 3100 * cutoffMult,
-              cutoffEndHz: 1100,
-              pan: -0.4,
-              startOffsetSec: 0.01,
-            });
-          }
-        } else if (articulation === 'con_sordino') {
-          playTone({
-            freq: harpFreq,
-            type: 'sine',
-            gain: 0.075 * gainScale,
-            attackSec: 0.016,
-            decaySec: stepSec * Math.max(2.2, decayMult * 0.72),
-            cutoffHz: 1400 * cutoffMult,
-            pan: VOICE_PAN.harp,
-          });
-          if (isChairEngaged(state, 'celesta')) {
-            playTone({
-              freq: harpFreq,
-              type: 'triangle',
-              gain: 0.055 * gainScale,
-              attackSec: 0.012,
-              decaySec: stepSec * Math.max(2.8, decayMult * 0.9),
-              cutoffHz: 1750 * cutoffMult,
-              pan: -0.44,
-              startOffsetSec: 0.01,
-            });
-            playTone({
-              freq: harpFreq * 2.756,
-              type: 'sine',
-              gain: 0.025 * gainScale,
-              attackSec: 0.01,
-              decaySec: stepSec * 1.3,
-              cutoffHz: 2000 * cutoffMult,
-              pan: -0.4,
-              startOffsetSec: 0.01,
-            });
-          }
-        } else {
-          playTone({
-            freq: harpFreq,
-            type: 'sine',
-            gain: 0.1 * gainScale,
-            attackSec: 0.008,
-            decaySec: stepSec * decayMult,
-            cutoffHz: 2900 * cutoffMult,
-            pan: VOICE_PAN.harp,
-          });
-          if (isChairEngaged(state, 'celesta')) {
-            playTone({
-              freq: harpFreq,
-              type: 'triangle',
-              gain: 0.075 * gainScale,
-              attackSec: 0.005,
-              decaySec: stepSec * Math.max(4.4, decayMult * 1.25),
-              cutoffHz: 3200 * cutoffMult,
-              pan: -0.44,
-              startOffsetSec: 0.01,
-            });
-            playTone({
-              freq: harpFreq * 2.756,
-              type: 'sine',
-              gain: 0.042 * gainScale,
-              attackSec: 0.004,
-              decaySec: stepSec * 2.1,
-              cutoffHz: 3400 * cutoffMult,
-              pan: -0.4,
-              startOffsetSec: 0.01,
-            });
-          }
-        }
+        emitHarpVoice(harpMidi, gainScale, decaySec, articulation, cutoffMult, hasCelesta);
       }
 
-      // 7. Encore Motifs (adapt cleanly to both 12-step 3/4 and 16-step 4/4 meters)
+      // Noble Timpani stroke on section arrival downbeats when Harp & Timpani is active
+      if (
+        (voices.harp ?? 0) >= 1 &&
+        !useLegacyFormMode &&
+        s === 0 &&
+        (m % 4 === 0 || m % 16 === 15)
+      ) {
+        const rawTimpMidi = motifKey.tonicMidi - 12;
+        const timpMidi = rawTimpMidi > 53 ? rawTimpMidi - 12 : Math.max(36, rawTimpMidi);
+        playSample({
+          instrument: 'timpani',
+          midi: timpMidi,
+          gain: 0.24 * phraseGain,
+          attackSec: 0.004,
+          sustainSec: 0.45,
+          releaseSec: 0.75,
+          cutoffHz: articulation === 'con_sordino' ? 750 : 1400,
+          pan: TIMPANI_PAN,
+        });
+      }
+
+      // 7. Encore Motifs (consonant with the active classical piece's key & meter)
       if (activeVoiceCount >= 2) {
         if (
           isMotifEngaged(state, 'hemiola_spark') &&
           (s === 3 || s === 9 || (stepsPerBar === 16 && s === 15))
         ) {
           const degree = chordRoot + (s === 3 ? 4 : s === 9 ? 7 : 9);
-          const hemiolaFreq = midiToFreq(scaleMidi(mode, degree, 1));
-          playTone({
-            freq: hemiolaFreq,
-            type: 'triangle',
-            gain: 0.065 * phraseGain,
-            attackSec: 0.006,
-            decaySec: stepSec * 1.9,
-            cutoffHz: 2400,
+          const hemiolaMidi = scaleMidi(motifKey, degree, 1);
+          const sampled = playSample({
+            instrument: 'celesta',
+            midi: hemiolaMidi,
+            gain: 0.14 * phraseGain,
+            attackSec: 0.005,
+            sustainSec: stepSec * 0.9,
+            releaseSec: stepSec * 1.1,
+            cutoffHz: 5400,
             pan: -0.28,
           });
-          playTone({
-            freq: hemiolaFreq * 2,
-            type: 'sine',
-            gain: 0.032 * phraseGain,
-            attackSec: 0.005,
-            decaySec: stepSec * 1.3,
-            cutoffHz: 3000,
-            pan: -0.24,
-          });
+          if (!sampled) {
+            const hemiolaFreq = midiToFreq(hemiolaMidi);
+            playTone({
+              freq: hemiolaFreq,
+              type: 'triangle',
+              gain: 0.065 * phraseGain,
+              attackSec: 0.006,
+              decaySec: stepSec * 1.9,
+              cutoffHz: 2400,
+              pan: -0.28,
+            });
+            playTone({
+              freq: hemiolaFreq * 2,
+              type: 'sine',
+              gain: 0.032 * phraseGain,
+              attackSec: 0.005,
+              decaySec: stepSec * 1.3,
+              cutoffHz: 3000,
+              pan: -0.24,
+            });
+          }
         }
 
         if (
@@ -1233,16 +1932,30 @@ export function createOrchestraSynth(): OrchestraSynth {
           const mordent = [baseDeg, baseDeg + 1, baseDeg] as const;
           const trillSpacing = Math.min(0.065, stepSec * 0.45);
           mordent.forEach((deg, idx) => {
-            playTone({
-              freq: midiToFreq(scaleMidi(mode, deg, 1)),
-              type: idx === 1 ? 'sine' : 'triangle',
-              gain: (idx === 2 ? 0.065 : 0.055) * phraseGain,
+            const trillMidi = scaleMidi(motifKey, deg, 1);
+            const sampled = playSample({
+              instrument: 'flute',
+              midi: trillMidi,
+              gain: (idx === 2 ? 0.14 : 0.11) * phraseGain,
               attackSec: 0.008,
-              decaySec: idx === 2 ? stepSec * 2.4 : trillSpacing * 1.4,
-              cutoffHz: 2500,
+              sustainSec: idx === 2 ? stepSec * 1.4 : trillSpacing * 0.8,
+              releaseSec: idx === 2 ? stepSec * 1.0 : trillSpacing * 0.6,
+              cutoffHz: 5200,
               pan: -0.32,
               startOffsetSec: idx * trillSpacing,
             });
+            if (!sampled) {
+              playTone({
+                freq: midiToFreq(trillMidi),
+                type: idx === 1 ? 'sine' : 'triangle',
+                gain: (idx === 2 ? 0.065 : 0.055) * phraseGain,
+                attackSec: 0.008,
+                decaySec: idx === 2 ? stepSec * 2.4 : trillSpacing * 1.4,
+                cutoffHz: 2500,
+                pan: -0.32,
+                startOffsetSec: idx * trillSpacing,
+              });
+            }
           });
         }
 
@@ -1252,25 +1965,38 @@ export function createOrchestraSynth(): OrchestraSynth {
         ) {
           const idx = Math.floor((s - 2) / 4);
           const degree = chordRoot + INVERSION_PATTERN[idx];
-          const mirrorFreq = midiToFreq(scaleMidi(mode, degree, 0));
-          playTone({
-            freq: mirrorFreq,
-            type: 'triangle',
-            gain: 0.072 * phraseGain,
+          const mirrorMidi = scaleMidi(motifKey, degree, 0);
+          const sampled = playSample({
+            instrument: 'clarinet',
+            midi: mirrorMidi,
+            gain: 0.16 * phraseGain,
             attackSec: 0.02,
-            decaySec: stepSec * 2.6,
-            cutoffHz: 1550,
+            sustainSec: stepSec * 1.5,
+            releaseSec: stepSec * 1.1,
+            cutoffHz: 2800,
             pan: 0.22,
           });
-          playTone({
-            freq: mirrorFreq,
-            type: 'sine',
-            gain: 0.048 * phraseGain,
-            attackSec: 0.025,
-            decaySec: stepSec * 2.8,
-            cutoffHz: 1200,
-            pan: 0.22,
-          });
+          if (!sampled) {
+            const mirrorFreq = midiToFreq(mirrorMidi);
+            playTone({
+              freq: mirrorFreq,
+              type: 'triangle',
+              gain: 0.072 * phraseGain,
+              attackSec: 0.02,
+              decaySec: stepSec * 2.6,
+              cutoffHz: 1550,
+              pan: 0.22,
+            });
+            playTone({
+              freq: mirrorFreq,
+              type: 'sine',
+              gain: 0.048 * phraseGain,
+              attackSec: 0.025,
+              decaySec: stepSec * 2.8,
+              cutoffHz: 1200,
+              pan: 0.22,
+            });
+          }
         }
       }
     },
@@ -1280,16 +2006,30 @@ export function createOrchestraSynth(): OrchestraSynth {
         const mode = MODES[modeId] ?? MODES.c_major;
         const degrees = [0, 2, 4, 7, 9];
         degrees.forEach((deg, idx) => {
-          playTone({
-            freq: midiToFreq(scaleMidi(mode, deg, idx === 0 ? -1 : idx >= 3 ? 1 : 0)),
-            type: idx % 2 === 0 ? 'triangle' : 'sine',
-            gain: 0.12,
-            attackSec: 0.04,
-            decaySec: 1.6,
-            cutoffHz: 2200,
+          const chordMidi = scaleMidi(mode, deg, idx === 0 ? -1 : idx >= 3 ? 1 : 0);
+          const sampled = playSample({
+            instrument: idx === 0 ? 'timpani' : idx % 2 === 0 ? 'harp' : 'piano',
+            midi: chordMidi,
+            gain: idx === 0 ? 0.28 : 0.24,
+            attackSec: 0.015,
+            sustainSec: 0.95,
+            releaseSec: 0.75,
+            cutoffHz: 5400,
             pan: PREMIERE_PANS[idx] ?? 0,
             startOffsetSec: idx * 0.075,
           });
+          if (!sampled) {
+            playTone({
+              freq: midiToFreq(chordMidi),
+              type: idx % 2 === 0 ? 'triangle' : 'sine',
+              gain: 0.12,
+              attackSec: 0.04,
+              decaySec: 1.6,
+              cutoffHz: 2200,
+              pan: PREMIERE_PANS[idx] ?? 0,
+              startOffsetSec: idx * 0.075,
+            });
+          }
         });
       });
     },
@@ -1298,16 +2038,30 @@ export function createOrchestraSynth(): OrchestraSynth {
       runWithContext(hallId, () => {
         const mode = MODES[modeId] ?? MODES.c_major;
         CADENCE_DEGREES.forEach((deg, idx) => {
-          playTone({
-            freq: midiToFreq(scaleMidi(mode, deg, CADENCE_OCTAVES[idx])),
-            type: idx === 1 ? 'sine' : 'triangle',
-            gain: 0.095,
-            attackSec: 0.03,
-            decaySec: 0.95,
-            cutoffHz: 2100,
+          const cadMidi = scaleMidi(mode, deg, CADENCE_OCTAVES[idx]);
+          const sampled = playSample({
+            instrument: idx === 2 ? 'celesta' : 'harp',
+            midi: cadMidi,
+            gain: 0.22,
+            attackSec: 0.01,
+            sustainSec: 0.55,
+            releaseSec: 0.5,
+            cutoffHz: 6000,
             pan: CADENCE_PANS[idx],
             startOffsetSec: idx * 0.08,
           });
+          if (!sampled) {
+            playTone({
+              freq: midiToFreq(cadMidi),
+              type: idx === 1 ? 'sine' : 'triangle',
+              gain: 0.095,
+              attackSec: 0.03,
+              decaySec: 0.95,
+              cutoffHz: 2100,
+              pan: CADENCE_PANS[idx],
+              startOffsetSec: idx * 0.08,
+            });
+          }
         });
       });
     },
@@ -1320,7 +2074,6 @@ export function createOrchestraSynth(): OrchestraSynth {
           // Ignore suspend failure
         }
       }
-      // Keep reference to nodes cleanly without linter unused warnings
       void compressor;
       void masterFilter;
     },
@@ -1329,6 +2082,9 @@ export function createOrchestraSynth(): OrchestraSynth {
       if (!enabled) return;
       const activeCtx = ensureContext();
       if (!activeCtx) return;
+      if (sampler.getStatus() === 'idle') {
+        void sampler.load(activeCtx);
+      }
       if (activeCtx.state === 'suspended') {
         try {
           await activeCtx.resume();

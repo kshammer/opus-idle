@@ -1,0 +1,187 @@
+{
+  "piano": [
+    {
+      "file": "piano_c3.mp3",
+      "rootMidi": 48,
+      "loopStartSec": 0.0,
+      "loopEndSec": 0.0,
+      "isLooping": false
+    },
+    {
+      "file": "piano_c4.mp3",
+      "rootMidi": 60,
+      "loopStartSec": 0.0,
+      "loopEndSec": 0.0,
+      "isLooping": false
+    },
+    {
+      "file": "piano_c5.mp3",
+      "rootMidi": 72,
+      "loopStartSec": 0.0,
+      "loopEndSec": 0.0,
+      "isLooping": false
+    }
+  ],
+  "cello": [
+    {
+      "file": "cello_c3.mp3",
+      "rootMidi": 48,
+      "loopStartSec": 0.08,
+      "loopEndSec": 2.14,
+      "isLooping": true
+    },
+    {
+      "file": "cello_d4.mp3",
+      "rootMidi": 62,
+      "loopStartSec": 0.08,
+      "loopEndSec": 2.14,
+      "isLooping": true
+    }
+  ],
+  "violin": [
+    {
+      "file": "violin_g4.mp3",
+      "rootMidi": 67,
+      "loopStartSec": 0.08,
+      "loopEndSec": 2.06,
+      "isLooping": true
+    },
+    {
+      "file": "violin_e5.mp3",
+      "rootMidi": 76,
+      "loopStartSec": 0.08,
+      "loopEndSec": 2.06,
+      "isLooping": true
+    }
+  ],
+  "pizzicato": [
+    {
+      "file": "pizzicato_c4.mp3",
+      "rootMidi": 60,
+      "loopStartSec": 0.0,
+      "loopEndSec": 0.0,
+      "isLooping": false
+    },
+    {
+      "file": "pizzicato_c5.mp3",
+      "rootMidi": 72,
+      "loopStartSec": 0.0,
+      "loopEndSec": 0.0,
+      "isLooping": false
+    }
+  ],
+  "contrabass": [
+    {
+      "file": "contrabass_d2.mp3",
+      "rootMidi": 38,
+      "loopStartSec": 0.1719,
+      "loopEndSec": 2.14,
+      "isLooping": true
+    },
+    {
+      "file": "contrabass_c3.mp3",
+      "rootMidi": 48,
+      "loopStartSec": 0.1675,
+      "loopEndSec": 2.14,
+      "isLooping": true
+    }
+  ],
+  "flute": [
+    {
+      "file": "flute_c5.mp3",
+      "rootMidi": 72,
+      "loopStartSec": 0.4052,
+      "loopEndSec": 2.06,
+      "isLooping": true
+    },
+    {
+      "file": "flute_g5.mp3",
+      "rootMidi": 79,
+      "loopStartSec": 0.1701,
+      "loopEndSec": 2.0593,
+      "isLooping": true
+    }
+  ],
+  "clarinet": [
+    {
+      "file": "clarinet_c4.mp3",
+      "rootMidi": 60,
+      "loopStartSec": 0.08,
+      "loopEndSec": 2.06,
+      "isLooping": true
+    },
+    {
+      "file": "clarinet_c5.mp3",
+      "rootMidi": 72,
+      "loopStartSec": 0.08,
+      "loopEndSec": 2.06,
+      "isLooping": true
+    }
+  ],
+  "horn": [
+    {
+      "file": "horn_f3.mp3",
+      "rootMidi": 53,
+      "loopStartSec": 0.5896,
+      "loopEndSec": 2.14,
+      "isLooping": true
+    },
+    {
+      "file": "horn_c4.mp3",
+      "rootMidi": 60,
+      "loopStartSec": 0.4822,
+      "loopEndSec": 2.14,
+      "isLooping": true
+    }
+  ],
+  "harp": [
+    {
+      "file": "harp_c4.mp3",
+      "rootMidi": 60,
+      "loopStartSec": 0.0,
+      "loopEndSec": 0.0,
+      "isLooping": false
+    },
+    {
+      "file": "harp_c5.mp3",
+      "rootMidi": 72,
+      "loopStartSec": 0.0,
+      "loopEndSec": 0.0,
+      "isLooping": false
+    }
+  ],
+  "celesta": [
+    {
+      "file": "celesta_c5.mp3",
+      "rootMidi": 72,
+      "loopStartSec": 0.0,
+      "loopEndSec": 0.0,
+      "isLooping": false
+    },
+    {
+      "file": "celesta_c6.mp3",
+      "rootMidi": 84,
+      "loopStartSec": 0.0,
+      "loopEndSec": 0.0,
+      "isLooping": false
+    }
+  ],
+  "timpani": [
+    {
+      "file": "timpani_c3.mp3",
+      "rootMidi": 48,
+      "loopStartSec": 0.0,
+      "loopEndSec": 0.0,
+      "isLooping": false
+    }
+  ],
+  "woodblock": [
+    {
+      "file": "woodblock_c5.mp3",
+      "rootMidi": 72,
+      "loopStartSec": 0.0,
+      "loopEndSec": 0.0,
+      "isLooping": false
+    }
+  ]
+}
