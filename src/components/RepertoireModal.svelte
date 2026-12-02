@@ -112,11 +112,21 @@
         {@const unlocked = gameState.unlockedPieces.includes(pieceId)}
         {@const isPlaying = gameState.piece === pieceId}
         {@const canAfford = gameState.resonance >= piece.unlockCost}
+        {@const meterLabel =
+          piece.id === 'nocturne_velvet' || piece.style.includes('12/8')
+            ? '12/8'
+            : piece.style.includes('6/8')
+              ? '6/8'
+              : piece.style.includes('9/8')
+                ? '9/8'
+                : piece.stepsPerBar === 12
+                  ? '3/4'
+                  : '4/4'}
         <div class="piece-row" class:playing={isPlaying} class:locked={!unlocked} role="listitem">
           <div class="piece-info">
             <div class="piece-head">
               <span class="serif piece-name">{piece.title}</span>
-              <span class="piece-meter tabular">{piece.stepsPerBar === 12 ? '3/4' : '4/4'}</span>
+              <span class="piece-meter tabular">{meterLabel}</span>
               <span class="piece-style">{piece.style}</span>
             </div>
             <span class="muted-text piece-mood">{piece.mood} · {piece.subtitle}</span>
