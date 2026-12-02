@@ -116,7 +116,7 @@
           <div class="piece-info">
             <div class="piece-head">
               <span class="serif piece-name">{piece.title}</span>
-              <span class="piece-meter tabular">{piece.stepsPerBar === 12 ? '3/4' : '4/4'}</span>
+              <span class="piece-meter tabular">{piece.meter ?? (piece.stepsPerBar === 12 ? '3/4' : '4/4')}</span>
               <span class="piece-style">{piece.style}</span>
             </div>
             <span class="muted-text piece-mood">{piece.mood} · {piece.subtitle}</span>

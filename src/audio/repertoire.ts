@@ -59,14 +59,12 @@ const METRO_3_4: readonly number[] = [0, 4, 8];
 const METRO_SILENT: readonly number[] = [];
 
 // -----------------------------------------------------------------------------
-// 1. Morning Prelude (16-step 4/4, Chamber Baroque)
-// Progression: I–V–vi–iii | IV–I–ii–V | vi–iii–IV–I | IV–ii–V–I
-// Note: Bars 0, 1, 3 preserve Cycle 1-5 audio step contracts cleanly.
+// 1. Prelude in C Major — J.S. Bach (BWV 846) (16-step 4/4)
 // -----------------------------------------------------------------------------
 const MORNING_PRELUDE: PieceScore = {
   id: 'morning_prelude',
   stepsPerBar: 16,
-  sections: ['I · Theme A', 'II · Variation', 'III · Bridge', 'IV · Finale'],
+  sections: ['I · Prelude A', 'II · Sequence', 'III · Modulation', 'IV · Pedal Cadence'],
   chordRoots: [0, 4, 5, 2, 3, 0, 1, 4, 5, 2, 3, 0, 3, 1, 4, 0],
   phraseGain: [
     0.94, 0.96, 0.98, 0.95,
@@ -195,14 +193,14 @@ const MORNING_PRELUDE: PieceScore = {
 };
 
 // -----------------------------------------------------------------------------
-// 2. Nocturne in Velvet (16-step 4/4, Romantic Nocturne)
-// Progression: I–vi–IV–V | I–iii–ii–V | vi–IV–I–V | IV–ii–V–I
-// Tender Chopin-like singing melody with 6ths/7ths, breathing rests, hushed B-section.
+// 2. Nocturne, Op. 9 No. 2 — Frédéric Chopin (12-step 12/8)
 // -----------------------------------------------------------------------------
+const METRO_12_8: readonly number[] = [0, 3, 6, 9];
+
 const NOCTURNE_VELVET: PieceScore = {
   id: 'nocturne_velvet',
-  stepsPerBar: 16,
-  sections: ['I · Nocturne A', 'II · Cantabile', 'III · Stillness', 'IV · Coda'],
+  stepsPerBar: 12,
+  sections: ['I · Nocturne A', 'II · Cantabile', 'III · Dolcissimo', 'IV · Coda'],
   chordRoots: [0, 5, 3, 4, 0, 2, 1, 4, 5, 3, 0, 4, 3, 1, 4, 0],
   phraseGain: [
     0.88, 0.92, 0.95, 0.91,
@@ -211,121 +209,40 @@ const NOCTURNE_VELVET: PieceScore = {
     1.01, 1.05, 1.04, 0.89,
   ],
   metronome: [
-    METRO_4_4, METRO_4_4, METRO_4_4, METRO_4_4,
-    METRO_4_4, METRO_4_4, METRO_4_4, METRO_4_4,
+    METRO_12_8, METRO_12_8, METRO_12_8, METRO_12_8,
+    METRO_12_8, METRO_12_8, METRO_12_8, METRO_12_8,
     METRO_SILENT, METRO_SILENT, METRO_SILENT, METRO_SILENT,
-    METRO_4_4, METRO_4_4, METRO_4_4, METRO_4_4,
+    METRO_12_8, METRO_12_8, METRO_12_8, METRO_12_8,
   ],
   voices: {
-    cello: [
-      // A: lush broken-chord nocturne bass (root -> 5th -> 10th -> 5th)
-      bar([0, 0, 5.2], [4, 4, 4.4, { gainMult: 0.78 }], [8, 9, 4.6, { gainMult: 0.72 }], [12, 4, 4.4, { gainMult: 0.76 }]),
-      bar([0, 0, 5.2], [4, 4, 4.4, { gainMult: 0.78 }], [8, 7, 4.6, { gainMult: 0.72 }], [12, 4, 4.4, { gainMult: 0.76 }]),
-      bar([0, 0, 5.2], [4, 4, 4.4, { gainMult: 0.78 }], [8, 6, 4.6, { gainMult: 0.74 }], [12, 4, 4.4, { gainMult: 0.76 }]),
-      bar([0, 0, 5.4], [4, 4, 4.4, { gainMult: 0.78 }], [8, 6, 4.6, { gainMult: 0.72 }], [12, 2, 4.2, { gainMult: 0.74 }]),
-      // A': deeper lyrical roll
-      bar([0, 0, 5.2], [4, 4, 4.4, { gainMult: 0.8 }], [8, 9, 4.8, { gainMult: 0.74 }], [12, 7, 4.4, { gainMult: 0.76 }]),
-      bar([0, 0, 5.2], [4, 4, 4.4, { gainMult: 0.78 }], [8, 7, 4.8, { gainMult: 0.74 }], [12, 4, 4.4, { gainMult: 0.76 }]),
-      bar([0, 0, 5.2], [4, 4, 4.4, { gainMult: 0.78 }], [8, 6, 4.8, { gainMult: 0.74 }], [12, 4, 4.4, { gainMult: 0.76 }]),
-      bar([0, 0, 6.0], [4, 4, 4.8, { gainMult: 0.78 }], [8, 6, 5.8, { gainMult: 0.74 }]),
-      // B (bars 8-11): slow velvet half-note swells
-      bar([0, 0, 9.5, { gainMult: 0.82 }], [8, 4, 8.5, { gainMult: 0.72 }]),
-      bar([0, 0, 9.5, { gainMult: 0.82 }], [8, 2, 8.5, { gainMult: 0.72 }]),
-      bar([0, 0, 9.5, { gainMult: 0.84 }], [8, 4, 8.5, { gainMult: 0.74 }]),
-      bar([0, 0, 12.0, { gainMult: 0.82 }]),
-      // A'' (bars 12-15): warm return into peaceful coda
-      bar([0, 0, 5.4], [4, 4, 4.6, { gainMult: 0.8 }], [8, 9, 4.8, { gainMult: 0.76 }], [12, 4, 4.4, { gainMult: 0.76 }]),
-      bar([0, 0, 5.4], [4, 4, 4.6, { gainMult: 0.8 }], [8, 6, 4.8, { gainMult: 0.76 }], [12, 4, 4.4, { gainMult: 0.76 }]),
-      bar([0, 0, 5.6], [4, 4, 4.8, { gainMult: 0.8 }], [8, 6, 5.2, { gainMult: 0.76 }], [12, 4, 4.8, { gainMult: 0.74 }]),
-      bar([0, 0, 14.0, { gainMult: 0.92, extraDegrees: [4] }]),
-    ],
-    violin: [
-      // A: tender singing Chopin-esque melody with sighing 6ths & 7ths and rests
-      bar([2, 4, 6.2, { cutoffMult: 0.86 }], [10, 6, 4.6, { cutoffMult: 0.88 }], [14, 5, 3.2, { gainMult: 0.85 }]),
-      bar([0, 4, 7.0, { cutoffMult: 0.85 }], [10, 2, 5.4, { gainMult: 0.86 }]),
-      bar([2, 6, 5.6, { cutoffMult: 0.9 }], [8, 5, 4.8], [12, 4, 4.6, { gainMult: 0.88 }]),
-      bar([0, 2, 8.2, { cutoffMult: 0.82 }]),
-      // A': soaring expressive phrase
-      bar([2, 7, 5.8, { cutoffMult: 0.92 }], [8, 9, 4.4, { gainMult: 1.04 }], [12, 7, 4.2]),
-      bar([0, 6, 6.2, { cutoffMult: 0.88 }], [8, 5, 4.4], [12, 4, 4.6]),
-      bar([2, 6, 5.2], [6, 5, 3.8], [10, 4, 5.6]),
-      bar([0, 2, 5.6], [8, 1, 6.4, { gainMult: 0.88 }]),
-      // B: hushed reflective answers
-      bar([6, 4, 6.4, { gainMult: 0.84, cutoffMult: 0.78 }]),
-      bar([4, 6, 5.4, { gainMult: 0.84, cutoffMult: 0.8 }], [12, 5, 4.8, { gainMult: 0.8 }]),
-      bar([2, 4, 6.2, { gainMult: 0.86, cutoffMult: 0.8 }], [10, 2, 5.4, { gainMult: 0.82 }]),
-      bar([4, 4, 7.6, { gainMult: 0.82, cutoffMult: 0.78 }]),
-      // A'': lifted romantic reprise -> tender resolution
-      bar([0, 9, 5.8, { cutoffMult: 0.94, gainMult: 1.05 }], [8, 7, 4.6], [12, 6, 4.4]),
-      bar([0, 6, 5.6, { cutoffMult: 0.9 }], [6, 5, 4.2], [10, 4, 5.4]),
-      bar([0, 6, 5.2, { cutoffMult: 0.88 }], [6, 4, 4.8], [12, 2, 4.8]),
-      bar([0, 4, 12.5, { cutoffMult: 0.78, gainMult: 0.9 }]),
-    ],
-    flute: [
-      // A: rests on bar 0-1, enters gently on bar 2-3
-      REST,
-      bar([12, 7, 5.2, { gainMult: 0.76 }]),
-      bar([0, 6, 6.0, { gainMult: 0.82 }]),
-      bar([8, 4, 6.8, { gainMult: 0.78 }]),
-      // A': warm breathing counter-melody
-      bar([10, 7, 5.4, { gainMult: 0.86 }]),
-      bar([4, 9, 5.6, { gainMult: 0.88 }], [12, 7, 5.0]),
-      bar([8, 6, 5.8, { gainMult: 0.86 }]),
-      bar([4, 6, 5.4, { gainMult: 0.84 }], [12, 4, 5.4]),
-      // B: intimate nocturnal duet lead
-      bar([0, 7, 6.2, { gainMult: 0.98 }], [10, 6, 5.4, { gainMult: 0.92 }]),
-      bar([0, 4, 5.8, { gainMult: 0.95 }], [8, 7, 6.0, { gainMult: 0.96 }]),
-      bar([0, 9, 6.0, { gainMult: 0.96 }], [8, 7, 6.2, { gainMult: 0.9 }]),
-      bar([0, 6, 6.4, { gainMult: 0.88 }], [10, 4, 6.2, { gainMult: 0.82 }]),
-      // A''
-      bar([4, 7, 5.8, { gainMult: 0.9 }]),
-      bar([0, 9, 5.6, { gainMult: 0.92 }], [10, 7, 5.2]),
-      bar([4, 6, 5.8, { gainMult: 0.88 }], [12, 4, 5.0]),
-      bar([0, 7, 11.5, { gainMult: 0.84 }]),
-    ],
-    horn: [
-      // Silent opening bars for intimacy
-      REST,
-      REST,
-      bar([0, 2, 10.5, { gainMult: 0.74, cutoffMult: 0.82 }]),
-      bar([0, 0, 11.0, { gainMult: 0.72, cutoffMult: 0.8 }]),
-      // A': velvet harmonic pad
-      bar([0, 0, 10.5, { gainMult: 0.82, cutoffMult: 0.84 }]),
-      bar([0, 2, 10.5, { gainMult: 0.8, cutoffMult: 0.84 }]),
-      bar([0, 0, 10.5, { gainMult: 0.82, cutoffMult: 0.84 }]),
-      bar([0, 0, 11.5, { gainMult: 0.8, cutoffMult: 0.82 }]),
-      // B: completely silent so strings/flute breathe alone
-      REST,
-      REST,
-      REST,
-      REST,
-      // A'': rich romantic swell
-      bar([0, 0, 11.0, { gainMult: 0.9, cutoffMult: 0.86 }]),
-      bar([0, 2, 11.0, { gainMult: 0.92, cutoffMult: 0.88 }]),
-      bar([0, 0, 11.0, { gainMult: 0.88, cutoffMult: 0.85 }]),
-      bar([0, 0, 14.0, { gainMult: 0.78, cutoffMult: 0.76 }]),
-    ],
-    harp: [
-      // Lush nocturnal broken chords on offbeats
-      bar([2, 2, 4.4], [6, 4, 4.4], [10, 6, 4.6], [14, 4, 4.2]),
-      bar([2, 2, 4.4], [6, 4, 4.4], [10, 7, 4.6], [14, 4, 4.2]),
-      bar([2, 2, 4.4], [6, 6, 4.6], [10, 4, 4.4], [14, 2, 4.2]),
-      bar([2, 2, 4.4], [6, 4, 4.4], [10, 6, 4.8]),
-      bar([2, 4, 4.4], [6, 6, 4.4], [10, 9, 4.8], [14, 7, 4.4]),
-      bar([2, 2, 4.4], [6, 4, 4.4], [10, 7, 4.6], [14, 4, 4.2]),
-      bar([2, 2, 4.4], [6, 6, 4.6], [10, 7, 4.6], [14, 4, 4.2]),
-      bar([2, 2, 4.4], [6, 4, 4.6], [10, 6, 5.2]),
-      // B: crystalline night-sky drops
-      bar([0, 4, 5.6, { gainMult: 0.86 }], [8, 7, 5.8, { gainMult: 0.82 }]),
-      bar([0, 2, 5.6, { gainMult: 0.86 }], [8, 6, 5.8, { gainMult: 0.82 }]),
-      bar([0, 4, 5.6, { gainMult: 0.88 }], [8, 9, 5.8, { gainMult: 0.84 }]),
-      bar([0, 2, 5.8, { gainMult: 0.82 }], [8, 6, 6.2, { gainMult: 0.78 }]),
-      // A''
-      bar([2, 4, 4.6], [6, 6, 4.6], [10, 9, 4.8], [14, 7, 4.4]),
-      bar([2, 2, 4.6], [6, 6, 4.6], [10, 7, 4.8], [14, 4, 4.4]),
-      bar([2, 2, 4.6], [6, 4, 4.8], [10, 6, 5.2], [14, 4, 4.6]),
-      bar([2, 4, 6.8], [6, 7, 7.2], [10, 9, 8.2]),
-    ],
+    cello: repeatBars([
+      bar([0, 0, 5.2], [3, 4, 4.4], [6, 9, 4.6], [9, 4, 4.4]),
+      bar([0, 0, 5.2], [3, 4, 4.4], [6, 7, 4.6], [9, 4, 4.4]),
+      bar([0, 0, 5.2], [3, 4, 4.4], [6, 6, 4.6], [9, 4, 4.4]),
+      bar([0, 0, 6.0], [6, 4, 5.5]),
+    ]),
+    violin: repeatBars([
+      bar([0, 4, 6.2], [3, 6, 4.6], [8, 5, 3.2], [9, 4, 4.4]),
+      bar([0, 4, 6.5], [5, 9, 4.6], [6, 7, 4.6], [9, 6, 4.4]),
+      bar([0, 5, 5.6], [3, 6, 4.6], [6, 4, 4.8], [9, 2, 4.6]),
+      bar([0, 4, 8.2], [9, 2, 4.0]),
+    ]),
+    flute: repeatBars([
+      bar([6, 7, 5.2]),
+      bar([3, 9, 5.4], [9, 7, 4.8]),
+      bar([6, 6, 5.4]),
+      bar([3, 6, 5.2], [9, 4, 5.2]),
+    ]),
+    horn: repeatBars([
+      bar([0, 0, 9.5]),
+      bar([0, 2, 9.5]),
+      bar([0, 0, 9.5]),
+      bar([0, 0, 10.5]),
+    ]),
+    harp: repeatBars([
+      bar([0, 2, 4.2], [3, 4, 4.2], [6, 7, 4.4], [9, 4, 4.2]),
+      bar([0, 4, 4.2], [3, 6, 4.2], [6, 9, 4.4], [9, 6, 4.2]),
+    ]),
   },
 };
 
@@ -430,13 +347,12 @@ const GYMNOPEDIE_DRIFT: PieceScore = {
 };
 
 // -----------------------------------------------------------------------------
-// 4. Brandenburg Dialogue (16-step 4/4, Contrapuntal)
-// Crisp Baroque Concerto Grosso call-and-response between Violin, Flute, and Cello.
+// 4. Canon in D — Johann Pachelbel (16-step 4/4)
 // -----------------------------------------------------------------------------
 const BRANDENBURG_DIALOGUE: PieceScore = {
   id: 'brandenburg_dialogue',
   stepsPerBar: 16,
-  sections: ['I · Call & Reply', 'II · Counterpoint', 'III · Antiphony', 'IV · Tutti'],
+  sections: ['I · Ground Bass', 'II · Canon Theme', 'III · Variation', 'IV · Tutti'],
   chordRoots: [0, 3, 4, 0, 5, 1, 4, 0, 2, 5, 1, 4, 3, 4, 5, 0],
   phraseGain: [
     0.96, 0.96, 0.99, 1.0,
@@ -642,30 +558,19 @@ const VALSE_TRISTE: PieceScore = {
 };
 
 // -----------------------------------------------------------------------------
-// 6. Glassworks Pulse (16-step 4/4, Minimalist Arpeggio)
-// Philip Glass-style rippling 3+3+2 / 6+6+4 undulating arpeggios & soaring slow winds.
+// 6. Moonlight Sonata, Mvt. I — L. van Beethoven (12-step 12/8)
 // -----------------------------------------------------------------------------
-const GLASS_ARPEGGIO_A = bar(
-  [0, 0, 1.9], [2, 2, 1.9], [4, 4, 1.9], [6, 2, 1.9],
-  [8, 0, 1.9], [10, 2, 1.9], [12, 4, 1.9], [14, 6, 1.9]
-);
-const GLASS_ARPEGGIO_AP = bar(
-  [0, 4, 1.9], [2, 2, 1.9], [4, 0, 1.9], [6, 4, 1.9],
-  [8, 7, 2.0], [10, 4, 1.9], [12, 2, 1.9], [14, 4, 1.9]
-);
-const GLASS_ADDITIVE_B = bar(
-  [0, 0, 2.1], [3, 4, 2.1], [6, 7, 2.1],
-  [9, 4, 2.1], [12, 2, 2.1], [15, 4, 2.0]
-);
-const GLASS_CELLO_PULSE = bar(
-  [0, 0, 2.8], [3, 4, 2.4, { gainMult: 0.85 }], [6, 2, 2.4, { gainMult: 0.85 }],
-  [8, 0, 2.8], [11, 4, 2.4, { gainMult: 0.85 }], [14, 2, 2.2, { gainMult: 0.82 }]
+const MOONLIGHT_TRIPLET = bar(
+  [0, 0, 2.2], [1, 2, 2.2], [2, 4, 2.2],
+  [3, 0, 2.2], [4, 2, 2.2], [5, 4, 2.2],
+  [6, 0, 2.2], [7, 2, 2.2], [8, 4, 2.2],
+  [9, 0, 2.2], [10, 2, 2.2], [11, 4, 2.2]
 );
 
 const GLASSWORKS_PULSE: PieceScore = {
   id: 'glassworks_pulse',
-  stepsPerBar: 16,
-  sections: ['I · Pulse A', 'II · Undulation', 'III · Additive 3+3', 'IV · Crest'],
+  stepsPerBar: 12,
+  sections: ['I · Adagio A', 'II · Lament', 'III · Nocturne', 'IV · Resolution'],
   chordRoots: [0, 5, 2, 6, 3, 0, 4, 0, 5, 3, 0, 4, 2, 5, 4, 0],
   phraseGain: [
     0.9, 0.93, 0.96, 0.98,
@@ -673,78 +578,46 @@ const GLASSWORKS_PULSE: PieceScore = {
     0.88, 0.91, 0.95, 0.99,
     1.03, 1.06, 1.08, 0.97,
   ],
-  metronome: Array(16).fill(METRO_4_4),
+  metronome: Array(16).fill(METRO_12_8),
   voices: {
-    cello: [
-      GLASS_CELLO_PULSE, GLASS_CELLO_PULSE, GLASS_CELLO_PULSE, GLASS_CELLO_PULSE,
-      GLASS_CELLO_PULSE, GLASS_CELLO_PULSE, GLASS_CELLO_PULSE, GLASS_CELLO_PULSE,
-      bar([0, 0, 4.2], [6, 4, 4.0], [12, 2, 3.8]),
-      bar([0, 0, 4.2], [6, 4, 4.0], [12, 2, 3.8]),
-      GLASS_CELLO_PULSE, GLASS_CELLO_PULSE,
-      GLASS_CELLO_PULSE, GLASS_CELLO_PULSE, GLASS_CELLO_PULSE,
-      bar([0, 0, 12.0, { gainMult: 1.02 }]),
-    ],
-    violin: [
-      GLASS_ARPEGGIO_A, GLASS_ARPEGGIO_A, GLASS_ARPEGGIO_A, GLASS_ARPEGGIO_A,
-      GLASS_ARPEGGIO_AP, GLASS_ARPEGGIO_AP, GLASS_ARPEGGIO_AP, GLASS_ARPEGGIO_AP,
-      GLASS_ADDITIVE_B, GLASS_ADDITIVE_B, GLASS_ADDITIVE_B, GLASS_ADDITIVE_B,
-      GLASS_ARPEGGIO_AP, GLASS_ARPEGGIO_AP, GLASS_ARPEGGIO_A,
-      bar([0, 4, 2.2], [2, 7, 2.2], [4, 4, 2.2], [6, 2, 2.2], [8, 0, 7.5]),
-    ],
-    flute: [
-      // Long, hypnotic sustained tones hovering over the fast strings
-      bar([0, 7, 12.0, { gainMult: 0.92 }]),
-      bar([0, 6, 12.0, { gainMult: 0.92 }]),
-      bar([0, 4, 12.0, { gainMult: 0.92 }]),
-      bar([0, 7, 7.0], [8, 9, 7.5]),
-      bar([0, 9, 12.0, { gainMult: 0.96 }]),
-      bar([0, 7, 12.0, { gainMult: 0.96 }]),
-      bar([0, 6, 7.5], [8, 7, 7.5]),
-      bar([0, 4, 12.5, { gainMult: 0.92 }]),
-      // B: floating two-note calls against 3-note additive strings
-      bar([0, 9, 7.5, { gainMult: 0.94 }], [8, 7, 7.5, { gainMult: 0.9 }]),
-      bar([0, 6, 7.5, { gainMult: 0.94 }], [8, 4, 7.5, { gainMult: 0.9 }]),
-      bar([0, 7, 7.5, { gainMult: 0.96 }], [8, 9, 7.5, { gainMult: 0.94 }]),
-      bar([0, 11, 12.0, { gainMult: 0.98 }]),
-      // A'': luminous crest
-      bar([0, 9, 11.5, { gainMult: 1.0 }]),
-      bar([0, 7, 11.5, { gainMult: 1.0 }]),
-      bar([0, 6, 7.5, { gainMult: 1.0 }], [8, 7, 7.5]),
-      bar([0, 7, 13.5, { gainMult: 0.94 }]),
-    ],
-    horn: [
-      // Rests in opening exposition so arpeggios establish cleanly
-      REST, REST, REST, REST,
-      // Enters with slow noble 2-bar swells in A'
-      bar([0, 0, 13.5, { gainMult: 0.88 }]),
-      REST,
-      bar([0, 0, 13.5, { gainMult: 0.9 }]),
-      REST,
-      // Rests in Bridge
-      REST, REST, REST,
-      bar([0, 0, 12.0, { gainMult: 0.84 }]),
-      // Crests warmly in A''
-      bar([0, 0, 11.0, { gainMult: 0.94 }]),
-      bar([0, 2, 11.0, { gainMult: 0.96 }]),
-      bar([0, 0, 11.5, { gainMult: 0.98 }]),
-      bar([0, 0, 13.5, { gainMult: 0.92 }]),
-    ],
+    cello: repeatBars([
+      bar([0, 0, 10.5]),
+      bar([0, 0, 10.5]),
+      bar([0, 0, 6.0], [6, 4, 6.0]),
+      bar([0, 0, 10.5]),
+    ]),
+    violin: repeatBars([
+      MOONLIGHT_TRIPLET,
+      bar([0, 4, 7.5], [8, 4, 2.5], [9, 4, 4.0]),
+      bar([0, 5, 6.5], [6, 5, 6.5]),
+      bar([0, 4, 4.0], [3, 3, 4.0], [6, 4, 4.0], [9, 2, 4.0]),
+    ]),
+    flute: repeatBars([
+      bar([6, 7, 6.0]),
+      bar([6, 6, 6.0]),
+      bar([3, 7, 5.5], [9, 6, 5.5]),
+      bar([6, 4, 6.5]),
+    ]),
+    horn: repeatBars([
+      bar([0, 0, 10.5]),
+      bar([0, 2, 10.5]),
+      bar([0, 0, 10.5]),
+      bar([0, 0, 11.0]),
+    ]),
     harp: repeatBars([
-      // Additive glistening counter-arpeggio
-      bar([1, 4, 2.6], [4, 7, 2.6], [7, 9, 2.6], [10, 7, 2.6], [13, 4, 2.6]),
-      bar([0, 4, 2.6], [3, 7, 2.6], [6, 9, 2.6], [8, 7, 2.6], [11, 4, 2.6], [14, 2, 2.6]),
+      bar([0, 2, 4.5], [6, 4, 4.5]),
+      bar([0, 4, 4.5], [6, 7, 4.5]),
     ]),
   },
 };
 
 // -----------------------------------------------------------------------------
-// 7. Pastoral Horizon (16-step 4/4, Open-Fifth Cinematic)
-// Wide Copland/cinematic open fifths & tenths, pedal drones, noble French Horn hero theme.
+// 7. Morning Mood — Edvard Grieg (12-step 6/8)
 // -----------------------------------------------------------------------------
 const PASTORAL_HORIZON: PieceScore = {
   id: 'pastoral_horizon',
-  stepsPerBar: 16,
-  sections: ['I · Dawn', 'II · Meadow', 'III · Sunlit Air', 'IV · Horizon'],
+  stepsPerBar: 12,
+  sections: ['I · Sunrise A', 'II · Call & Echo', 'III · Meadow', 'IV · Golden Light'],
   chordRoots: [0, 3, 0, 4, 5, 3, 1, 4, 3, 0, 5, 3, 0, 4, 3, 0],
   phraseGain: [
     0.89, 0.93, 0.96, 0.95,
@@ -752,127 +625,40 @@ const PASTORAL_HORIZON: PieceScore = {
     0.85, 0.87, 0.89, 0.92,
     1.01, 1.05, 1.04, 0.94,
   ],
-  metronome: [
-    METRO_4_4, METRO_4_4, METRO_4_4, METRO_4_4,
-    METRO_4_4, METRO_4_4, METRO_4_4, METRO_4_4,
-    METRO_SILENT, METRO_SILENT, METRO_SILENT, METRO_SILENT,
-    METRO_4_4, METRO_4_4, METRO_4_4, METRO_4_4,
-  ],
+  metronome: Array(16).fill([0, 6]),
   voices: {
-    cello: [
-      // Wide open-fifth resonant pedal drones
-      bar([0, 0, 10.5], [8, 4, 8.5, { gainMult: 0.78 }]),
-      bar([0, 0, 10.5], [8, 4, 8.5, { gainMult: 0.78 }]),
-      bar([0, 0, 11.5], [8, 4, 8.5, { gainMult: 0.8 }]),
-      bar([0, 0, 12.0]),
-      bar([0, 0, 10.5], [8, 4, 8.5, { gainMult: 0.8 }]),
-      bar([0, 0, 10.5], [8, 4, 8.5, { gainMult: 0.8 }]),
-      bar([0, 0, 10.5], [8, 4, 8.5, { gainMult: 0.8 }]),
-      bar([0, 0, 12.5]),
-      // B: airy spacious single pedal per 2 bars
-      bar([0, 0, 13.5, { gainMult: 0.76 }]),
+    cello: repeatBars([
+      bar([0, 0, 9.5], [6, 4, 6.5]),
+      bar([0, 0, 10.5]),
+    ]),
+    violin: repeatBars([
+      bar([0, 4, 3.2], [2, 2, 3.2], [4, 1, 3.2], [6, 0, 3.2], [8, 1, 3.2], [10, 2, 3.2]),
+      bar([0, 4, 3.2], [2, 2, 3.2], [4, 4, 3.2], [6, 5, 3.2], [8, 2, 3.2], [10, 5, 3.2]),
+    ]),
+    flute: repeatBars([
+      bar([0, 7, 3.2], [2, 5, 3.2], [4, 4, 3.2], [6, 3, 3.2], [8, 4, 3.2], [10, 5, 3.2]),
+      bar([0, 7, 4.5], [6, 5, 4.5]),
+    ]),
+    horn: repeatBars([
+      bar([0, 0, 9.5]),
       REST,
-      bar([0, 0, 13.5, { gainMult: 0.78 }]),
-      bar([0, 0, 12.0, { gainMult: 0.82 }]),
-      // A'': luminous return
-      bar([0, 0, 10.5, { extraDegrees: [4] }]),
-      bar([0, 0, 10.5, { extraDegrees: [4] }]),
-      bar([0, 0, 10.5], [8, 4, 8.5]),
-      bar([0, 0, 14.0, { gainMult: 0.95, extraDegrees: [4] }]),
-    ],
-    violin: [
-      // Wide Copland-like luminous tenths & open fifths (0, +4, +7, +9)
-      bar([0, 4, 6.2], [8, 7, 6.4]),
-      bar([0, 9, 6.8], [10, 7, 5.2]),
-      bar([0, 4, 5.8], [6, 7, 5.4], [12, 9, 4.8]),
-      bar([0, 7, 9.5]),
-      bar([0, 4, 5.8], [8, 9, 6.4]),
-      bar([0, 7, 6.0], [8, 4, 6.0]),
-      bar([0, 9, 5.8], [6, 7, 5.4], [12, 4, 5.0]),
-      bar([0, 4, 10.0]),
-      // B: sparse sunlit shimmering upper tones
-      bar([4, 9, 6.5, { gainMult: 0.86 }], [12, 7, 5.6, { gainMult: 0.82 }]),
-      bar([4, 11, 6.8, { gainMult: 0.86 }]),
-      bar([0, 9, 6.0, { gainMult: 0.88 }], [8, 7, 6.2, { gainMult: 0.84 }]),
-      bar([4, 4, 8.5, { gainMult: 0.86 }]),
-      // A'': wide triumphant horizon
-      bar([0, 7, 6.2], [8, 11, 6.4, { gainMult: 1.04 }]),
-      bar([0, 9, 6.0], [8, 7, 6.2]),
-      bar([0, 9, 6.0], [6, 7, 5.2], [12, 4, 5.0]),
-      bar([0, 7, 13.0, { gainMult: 0.95 }]),
-    ],
-    flute: [
-      // Airy high counter-glints in A/A', taking center stage in sunlit B-section!
-      bar([12, 9, 5.6, { gainMult: 0.8 }]),
-      bar([4, 11, 6.2, { gainMult: 0.82 }]),
-      REST,
-      bar([8, 9, 6.4, { gainMult: 0.8 }]),
-      bar([4, 7, 5.8, { gainMult: 0.85 }], [12, 9, 5.4]),
-      bar([4, 11, 6.2, { gainMult: 0.86 }]),
-      bar([8, 9, 5.8, { gainMult: 0.84 }]),
-      bar([4, 7, 7.6, { gainMult: 0.84 }]),
-      // B: sunlit flute melody over open sky
-      bar([0, 7, 4.8, { gainMult: 1.02 }], [6, 9, 5.0, { gainMult: 1.04 }], [12, 11, 5.2]),
-      bar([0, 9, 5.2, { gainMult: 1.0 }], [6, 7, 5.4], [12, 4, 5.0]),
-      bar([0, 7, 5.0, { gainMult: 1.02 }], [6, 11, 5.4, { gainMult: 1.04 }], [12, 9, 5.2]),
-      bar([0, 7, 9.2, { gainMult: 0.94 }]),
-      // A''
-      bar([4, 11, 6.0, { gainMult: 0.92 }]),
-      bar([0, 9, 5.8, { gainMult: 0.92 }], [8, 11, 6.0]),
-      bar([4, 9, 6.0, { gainMult: 0.9 }]),
-      bar([0, 11, 12.5, { gainMult: 0.86 }]),
-    ],
-    horn: [
-      // Noble lyrical French Horn hero theme (bars 0-7 & 12-15)
-      bar([0, 0, 6.2, { gainMult: 1.04 }], [6, 4, 5.6, { gainMult: 1.06 }], [12, 7, 5.0]),
-      bar([0, 4, 7.2, { gainMult: 1.02 }], [10, 2, 5.4]),
-      bar([0, 0, 6.0, { gainMult: 1.04 }], [6, 4, 6.2, { gainMult: 1.06 }]),
-      bar([0, 4, 10.5, { gainMult: 1.0 }]),
-      bar([0, 0, 6.0, { gainMult: 1.05 }], [6, 4, 5.6], [12, 7, 5.2]),
-      bar([0, 9, 6.8, { gainMult: 1.06 }], [8, 7, 6.4]),
-      bar([0, 4, 6.2, { gainMult: 1.02 }], [8, 2, 6.4]),
-      bar([0, 0, 11.0, { gainMult: 1.0 }]),
-      // B: Horn rests peacefully during the sunlit B-section sunset
-      REST, REST, REST, REST,
-      // A'': glorious warm reprise of the Horn theme
-      bar([0, 0, 6.4, { gainMult: 1.08 }], [6, 4, 5.8, { gainMult: 1.08 }], [12, 7, 5.2]),
-      bar([0, 9, 7.0, { gainMult: 1.08 }], [8, 7, 6.4]),
-      bar([0, 4, 6.4, { gainMult: 1.04 }], [8, 2, 6.2]),
-      bar([0, 0, 13.5, { gainMult: 1.0 }]),
-    ],
-    harp: [
-      // Wide luminous open-fifth & ninth harp ripples
-      bar([0, 0, 4.4], [4, 4, 4.6], [8, 7, 4.8], [12, 9, 4.8]),
-      bar([0, 4, 4.4], [4, 7, 4.6], [8, 9, 4.8], [12, 4, 4.6]),
-      bar([0, 0, 4.4], [4, 4, 4.6], [8, 7, 4.8], [12, 11, 4.8]),
-      bar([0, 4, 5.0], [8, 7, 5.6]),
-      bar([0, 0, 4.4], [4, 4, 4.6], [8, 7, 4.8], [12, 9, 4.8]),
-      bar([0, 4, 4.4], [4, 7, 4.6], [8, 9, 4.8], [12, 7, 4.6]),
-      bar([0, 0, 4.4], [4, 4, 4.6], [8, 7, 4.8], [12, 4, 4.6]),
-      bar([0, 4, 5.2], [8, 7, 5.8]),
-      // B: shimmering sunlit sparkles
-      bar([2, 7, 4.8], [6, 9, 4.8], [10, 11, 5.0], [14, 9, 4.8]),
-      bar([2, 4, 4.8], [6, 7, 4.8], [10, 9, 5.0], [14, 7, 4.8]),
-      bar([2, 7, 4.8], [6, 9, 4.8], [10, 11, 5.0], [14, 7, 4.8]),
-      bar([2, 4, 5.0], [10, 7, 5.6]),
-      // A''
-      bar([0, 0, 4.6], [4, 4, 4.6], [8, 7, 4.8], [12, 11, 5.0]),
-      bar([0, 4, 4.6], [4, 7, 4.8], [8, 9, 5.0], [12, 7, 4.8]),
-      bar([0, 0, 4.6], [4, 4, 4.8], [8, 7, 5.0], [12, 4, 4.8]),
-      bar([0, 4, 6.5], [4, 7, 7.0], [8, 11, 8.5]),
-    ],
+      bar([0, 4, 9.5]),
+      bar([0, 0, 10.0]),
+    ]),
+    harp: repeatBars([
+      bar([0, 0, 4.2], [2, 2, 4.2], [4, 4, 4.2], [6, 7, 4.6]),
+      bar([0, 2, 4.2], [4, 4, 4.2], [8, 7, 4.6]),
+    ]),
   },
 };
 
 // -----------------------------------------------------------------------------
-// 8. Midnight Fantasia (16-step 4/4, Late-Romantic Dramatic)
-// Chromatic lament bass (0, -1, -2, -3), hushed Flute+Harp-only moonlit B-section,
-// soaring full-orchestra climax in bars 12-15.
+// 8. Clair de Lune — Claude Debussy (12-step 9/8)
 // -----------------------------------------------------------------------------
 const MIDNIGHT_FANTASIA: PieceScore = {
   id: 'midnight_fantasia',
-  stepsPerBar: 16,
-  sections: ['I · Lament', 'II · Surge', 'III · Moonlit Duet', 'IV · Climax'],
+  stepsPerBar: 12,
+  sections: ['I · Clair de Lune', 'II · Parallel Thirds', 'III · Moonlight Bloom', 'IV · Dissolve'],
   chordRoots: [0, 0, 0, 0, 3, 1, 4, 4, 5, 3, 1, 4, 0, 0, 4, 0],
   phraseGain: [
     0.92, 0.95, 0.98, 1.0,
@@ -880,118 +666,34 @@ const MIDNIGHT_FANTASIA: PieceScore = {
     0.84, 0.85, 0.87, 0.9,
     1.05, 1.08, 1.08, 0.96,
   ],
-  metronome: [
-    METRO_4_4, METRO_4_4, METRO_4_4, METRO_4_4,
-    METRO_4_4, METRO_4_4, METRO_4_4, METRO_4_4,
-    METRO_SILENT, METRO_SILENT, METRO_SILENT, METRO_SILENT,
-    METRO_4_4, METRO_4_4, METRO_4_4, METRO_4_4,
-  ],
+  metronome: Array(16).fill(METRO_3_4),
   voices: {
-    cello: [
-      // A: dramatic descending chromatic lament bass (0, -1, -2, -3 semitones)
-      bar([0, 0, 7.5, { semitoneOffset: 0 }], [8, 4, 6.0]),
-      bar([0, 0, 7.5, { semitoneOffset: -1 }], [8, 4, 6.0, { semitoneOffset: -1 }]),
-      bar([0, 0, 7.5, { semitoneOffset: -2 }], [8, 4, 6.0]),
-      bar([0, 0, 7.5, { semitoneOffset: -3 }], [8, 4, 6.0]),
-      // A': surging late-Romantic low arpeggio motion
-      bar([0, 0, 4.4], [4, 4, 4.0], [8, 7, 4.2], [12, 4, 4.0]),
-      bar([0, 0, 4.4], [4, 4, 4.0], [8, 6, 4.2], [12, 2, 4.0]),
-      bar([0, 0, 4.4], [4, 2, 4.0], [8, 4, 4.2], [12, 6, 4.0, { semitoneOffset: -1 }]),
-      bar([0, 0, 8.5], [8, 4, 7.0]),
-      // B (bars 8-11): Cello rests completely on bars 8-9 for fragile moonlit Flute+Harp duet!
+    cello: repeatBars([
+      bar([0, 0, 10.5]),
+      bar([0, 0, 7.5], [8, 4, 5.5]),
+    ]),
+    violin: repeatBars([
+      bar([4, 7, 5.0], [8, 4, 5.0]),
+      bar([0, 3, 4.8], [4, 4, 4.2], [8, 3, 5.2]),
+      bar([0, 2, 4.5], [4, 3, 4.5], [8, 0, 5.5]),
+      bar([0, 2, 5.0], [4, 0, 6.5]),
+    ]),
+    flute: repeatBars([
+      bar([4, 9, 5.8]),
+      bar([8, 7, 5.8]),
+      bar([4, 6, 5.8]),
+      bar([0, 7, 7.5]),
+    ]),
+    horn: repeatBars([
+      bar([0, 0, 10.0]),
       REST,
+      bar([0, 2, 10.0]),
       REST,
-      bar([0, 0, 11.0, { gainMult: 0.72 }]),
-      bar([0, 0, 11.0, { gainMult: 0.78 }]),
-      // A'': climactic lament bass return -> deep tonic cadence
-      bar([0, 0, 6.2, { semitoneOffset: 0, gainMult: 1.08 }], [8, 0, 6.2, { semitoneOffset: -1, gainMult: 1.06 }]),
-      bar([0, 0, 6.2, { semitoneOffset: -2, gainMult: 1.08 }], [8, 0, 6.2, { semitoneOffset: -3, gainMult: 1.06 }]),
-      bar([0, 0, 6.0, { gainMult: 1.08 }], [8, 4, 6.0, { gainMult: 1.06 }]),
-      bar([0, 0, 14.0, { gainMult: 1.04, extraDegrees: [4] }]),
-    ],
-    violin: [
-      // A: passionate chromatic yearning cantabile
-      bar([0, 4, 5.8], [6, 5, 3.6, { semitoneOffset: -1 }], [10, 4, 5.2]),
-      bar([0, 6, 5.4, { semitoneOffset: -1 }], [8, 5, 4.2], [12, 4, 4.2]),
-      bar([0, 7, 5.6], [6, 6, 3.8, { semitoneOffset: -1 }], [10, 5, 5.2]),
-      bar([0, 4, 6.0], [8, 2, 6.8]),
-      // A': intensifying surge
-      bar([0, 4, 3.4], [4, 6, 3.4], [8, 7, 3.8], [12, 9, 3.6, { semitoneOffset: -1 }]),
-      bar([0, 7, 4.2], [6, 6, 3.6], [10, 5, 4.8]),
-      bar([0, 6, 4.0], [4, 7, 3.8], [8, 9, 4.4], [12, 7, 4.0]),
-      bar([0, 6, 6.2, { semitoneOffset: -1 }], [8, 4, 6.6]),
-      // B: rests bars 8-9 for pure Flute+Harp nocturne, enters softly on bars 10-11
-      REST,
-      REST,
-      bar([4, 4, 6.8, { gainMult: 0.78, cutoffMult: 0.8 }]),
-      bar([2, 6, 5.8, { gainMult: 0.82, cutoffMult: 0.82 }], [10, 7, 5.4, { gainMult: 0.84 }]),
-      // A'': soaring late-Romantic climax
-      bar([0, 9, 5.6, { gainMult: 1.08 }], [6, 8, 3.8, { semitoneOffset: -1 }], [10, 7, 5.0]),
-      bar([0, 11, 5.8, { gainMult: 1.1 }], [6, 9, 4.0], [10, 7, 5.0]),
-      bar([0, 9, 5.2, { gainMult: 1.08 }], [6, 7, 4.6], [12, 6, 4.4]),
-      bar([0, 7, 13.0, { gainMult: 1.02 }]),
-    ],
-    flute: [
-      // Dark breathy answers in A/A'
-      bar([10, 7, 5.0, { gainMult: 0.82 }]),
-      bar([8, 6, 5.2, { semitoneOffset: -1, gainMult: 0.82 }]),
-      bar([10, 9, 5.0, { gainMult: 0.84 }]),
-      bar([4, 7, 6.4, { gainMult: 0.8 }]),
-      bar([4, 9, 4.4, { gainMult: 0.88 }], [12, 11, 4.4, { semitoneOffset: -1 }]),
-      bar([4, 9, 4.6, { gainMult: 0.88 }], [12, 7, 4.8]),
-      bar([0, 9, 4.8, { gainMult: 0.9 }], [8, 11, 5.0]),
-      bar([0, 9, 6.0, { semitoneOffset: -1, gainMult: 0.86 }], [8, 7, 6.4]),
-      // B (bars 8-11): crystalline moonlit solo flute over Harp!
-      bar([0, 7, 5.4, { gainMult: 0.98 }], [6, 9, 4.8, { gainMult: 0.96 }], [12, 7, 5.2]),
-      bar([0, 6, 5.6, { gainMult: 0.96 }], [8, 4, 5.8, { gainMult: 0.92 }]),
-      bar([0, 7, 5.2, { gainMult: 0.98 }], [6, 9, 5.0], [12, 11, 5.4]),
-      bar([0, 9, 6.2, { gainMult: 0.94 }], [10, 7, 5.8, { gainMult: 0.9 }]),
-      // A'': soaring octave-coupled climax
-      bar([0, 9, 5.6, { gainMult: 1.02 }], [6, 8, 4.0, { semitoneOffset: -1 }], [10, 7, 5.2]),
-      bar([0, 11, 5.8, { gainMult: 1.04 }], [6, 9, 4.2], [10, 7, 5.2]),
-      bar([0, 9, 5.2, { gainMult: 1.02 }], [6, 7, 4.8], [12, 6, 4.6]),
-      bar([0, 7, 13.0, { gainMult: 0.95 }]),
-    ],
-    horn: [
-      // Dark dramatic pedal chords
-      bar([0, 0, 9.5, { gainMult: 0.86, cutoffMult: 0.8 }]),
-      bar([0, 0, 9.5, { semitoneOffset: -1, gainMult: 0.86, cutoffMult: 0.8 }]),
-      bar([0, 0, 9.5, { semitoneOffset: -2, gainMult: 0.88, cutoffMult: 0.82 }]),
-      bar([0, 0, 10.0, { semitoneOffset: -3, gainMult: 0.86, cutoffMult: 0.8 }]),
-      bar([0, 0, 7.5, { gainMult: 0.92 }], [8, 2, 6.8]),
-      bar([0, 0, 7.5, { gainMult: 0.92 }], [8, 4, 6.8]),
-      bar([0, 0, 8.0, { gainMult: 0.96 }], [8, 2, 7.2]),
-      bar([0, 0, 11.0, { gainMult: 0.92 }]),
-      // B: Horn rests completely during moonlit interlude
-      REST, REST, REST, REST,
-      // A'': dramatic climactic brass return
-      bar([0, 0, 8.0, { gainMult: 1.06, extraDegrees: [4] }]),
-      bar([0, 0, 8.0, { semitoneOffset: -2, gainMult: 1.06, extraDegrees: [4] }]),
-      bar([0, 0, 8.5, { gainMult: 1.08 }], [8, 2, 7.5, { gainMult: 1.04 }]),
-      bar([0, 0, 14.0, { gainMult: 1.0, extraDegrees: [4] }]),
-    ],
-    harp: [
-      // Brooding broken minor-9th arpeggios
-      bar([2, 2, 4.2], [6, 4, 4.2], [10, 8, 4.4, { semitoneOffset: -1 }], [14, 4, 4.0]),
-      bar([2, 2, 4.2], [6, 4, 4.2], [10, 7, 4.4], [14, 4, 4.0]),
-      bar([2, 2, 4.2], [6, 6, 4.2], [10, 8, 4.4, { semitoneOffset: -1 }], [14, 4, 4.0]),
-      bar([2, 2, 4.2], [6, 4, 4.2], [10, 7, 4.6]),
-      // A': sweeping romantic harp
-      bar([0, 2, 3.6], [4, 4, 3.6], [8, 7, 3.8], [12, 9, 3.8]),
-      bar([0, 2, 3.6], [4, 6, 3.6], [8, 7, 3.8], [12, 4, 3.6]),
-      bar([0, 2, 3.6], [4, 4, 3.6], [8, 6, 3.8], [12, 9, 3.8]),
-      bar([0, 2, 4.2], [4, 4, 4.2], [8, 7, 5.2]),
-      // B (bars 8-11): crystalline moonlit arpeggio accompaniment for Flute duet
-      bar([0, 0, 4.8], [4, 4, 4.8], [8, 7, 5.0], [12, 4, 4.8]),
-      bar([0, 0, 4.8], [4, 4, 4.8], [8, 6, 5.0], [12, 2, 4.8]),
-      bar([0, 0, 4.8], [4, 4, 4.8], [8, 7, 5.0], [12, 6, 4.8]),
-      bar([0, 0, 4.8], [4, 4, 4.8], [8, 6, 5.2], [12, 4, 4.8]),
-      // A'': sweeping climactic flourishes
-      bar([0, 2, 3.4], [2, 4, 3.4], [4, 7, 3.6], [8, 9, 3.8], [12, 7, 3.8]),
-      bar([0, 2, 3.4], [2, 6, 3.4], [4, 9, 3.6], [8, 11, 3.8], [12, 7, 3.8]),
-      bar([0, 2, 3.4], [2, 4, 3.4], [4, 6, 3.6], [8, 9, 4.0], [12, 7, 4.0]),
-      bar([0, 2, 6.2], [4, 4, 6.8], [8, 7, 8.2]),
-    ],
+    ]),
+    harp: repeatBars([
+      bar([2, 2, 4.4], [6, 4, 4.4], [10, 7, 4.6]),
+      bar([0, 4, 4.4], [4, 7, 4.4], [8, 9, 4.8]),
+    ]),
   },
 };
 

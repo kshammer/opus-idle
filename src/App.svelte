@@ -85,6 +85,7 @@
   let offlineSummary = $state<OfflineSummary | null>(null);
   let premiereResult = $state<PremiereResult | null>(null);
   let repertoireOpen = $state(false);
+  let loadingStems = $state(false);
   let statusMessage = $state<string | null>(null);
 
   let metrics = $derived(computeMetrics(gameState));
@@ -122,10 +123,16 @@
     let simTimer: ReturnType<typeof setInterval> | null = null;
     let saveTimer: ReturnType<typeof setInterval> | null = null;
 
+    const unsubscribeLoading = synth.onLoadingChange((isLoading) => {
+      loadingStems = isLoading;
+    });
+
     const unlockAudioOnFirstGesture = () => {
       if (gameState.soundEnabled && !synth.isEnabled()) {
+        synth.syncState(gameState);
         void synth.setEnabled(true);
       } else if (gameState.soundEnabled) {
+        synth.syncState(gameState);
         void synth.resume();
       }
     };
@@ -206,6 +213,7 @@
       }
       gameState = initial;
       synth.setHall(initial.hall);
+      synth.syncState(initial);
       loaded = true;
       if (document.visibilityState === 'hidden') {
         lastHiddenAtMs = Date.now();
@@ -239,6 +247,7 @@
 
     return () => {
       destroyed = true;
+      unsubscribeLoading();
       window.removeEventListener('pointerdown', unlockAudioOnFirstGesture);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
       if (stepTimer) clearTimeout(stepTimer);
@@ -251,6 +260,7 @@
 
   function handleBuyVoice(voiceId: VoiceId): void {
     if (buyVoice(gameState, voiceId)) {
+      synth.syncState(gameState);
       void tapHaptic(gameState.hapticsEnabled);
       persistNow();
     }
@@ -297,6 +307,7 @@
 
   function handleSelectArticulation(articulationId: ArticulationId): void {
     if (setArticulation(gameState, articulationId)) {
+      synth.syncState(gameState);
       void tapHaptic(gameState.hapticsEnabled);
       persistNow();
     }
@@ -304,6 +315,7 @@
 
   function handleUnlockChair(chairId: ChairId): void {
     if (unlockChair(gameState, chairId)) {
+      synth.syncState(gameState);
       void successHaptic(gameState.hapticsEnabled);
       persistNow();
     }
@@ -311,6 +323,7 @@
 
   function handleToggleChair(chairId: ChairId): void {
     if (toggleChair(gameState, chairId)) {
+      synth.syncState(gameState);
       void tapHaptic(gameState.hapticsEnabled);
       persistNow();
     }
@@ -360,6 +373,7 @@
     if (setPiece(gameState, pieceId)) {
       currentStep = 0;
       currentMeasure = 0;
+      synth.syncState(gameState);
       void tapHaptic(gameState.hapticsEnabled);
       persistNow();
     }
@@ -369,6 +383,7 @@
     if (unlockPiece(gameState, pieceId)) {
       currentStep = 0;
       currentMeasure = 0;
+      synth.syncState(gameState);
       void successHaptic(gameState.hapticsEnabled);
       persistNow();
     }
@@ -378,6 +393,7 @@
     cyclePiece(gameState, direction);
     currentStep = 0;
     currentMeasure = 0;
+    synth.syncState(gameState);
     void tapHaptic(gameState.hapticsEnabled);
     persistNow();
   }
@@ -397,6 +413,7 @@
   async function handleToggleSound(): Promise<void> {
     const next = !gameState.soundEnabled;
     gameState.soundEnabled = next;
+    synth.syncState(gameState);
     await synth.setEnabled(next);
     void tapHaptic(gameState.hapticsEnabled);
     persistNow();
@@ -435,6 +452,7 @@
 
   async function handleSelectIntroAudio(enabled: boolean): Promise<void> {
     gameState.soundEnabled = enabled;
+    synth.syncState(gameState);
     await synth.setEnabled(enabled);
     if (enabled) {
       synth.playEtudeCadence(gameState.mode, gameState.hall);
@@ -559,6 +577,7 @@
     <NowPlayingBar
       {gameState}
       {currentMeasure}
+      {loadingStems}
       onPrevPiece={() => handleCyclePiece(-1)}
       onNextPiece={() => handleCyclePiece(1)}
       onOpenRepertoire={() => (repertoireOpen = true)}

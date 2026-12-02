@@ -6,6 +6,7 @@
   interface Props {
     gameState: GameState;
     currentMeasure: number;
+    loadingStems?: boolean;
     onPrevPiece: () => void;
     onNextPiece: () => void;
     onOpenRepertoire: () => void;
@@ -15,6 +16,7 @@
   let {
     gameState,
     currentMeasure,
+    loadingStems = false,
     onPrevPiece,
     onNextPiece,
     onOpenRepertoire,
@@ -46,11 +48,17 @@
   >
     <div class="np-title-row">
       <span class="serif np-title">{pieceDef.title}</span>
-      <span class="np-meter tabular">{pieceDef.stepsPerBar === 12 ? '3/4' : '4/4'}</span>
+      <span class="np-meter tabular">{pieceDef.meter ?? (pieceDef.stepsPerBar === 12 ? '3/4' : '4/4')}</span>
     </div>
     <span class="muted-text np-meta tabular">
-      {pieceDef.style} · {sectionLabel} · {unlockedCount}/{totalCount} Unlocked
+      {pieceDef.subtitle} · {sectionLabel} · {unlockedCount}/{totalCount}
     </span>
+    <div class="np-engine-row">
+      <span class="np-engine-pill">Engine: Layered Stems</span>
+      {#if loadingStems}
+        <span class="np-loading-tag" aria-live="polite">Loading stems…</span>
+      {/if}
+    </div>
   </button>
 
   <button
@@ -154,6 +162,33 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+
+  .np-engine-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+    min-width: 0;
+  }
+
+  .np-engine-pill {
+    font-size: 0.61rem;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    padding: 1px 6px;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background-color: var(--card-subtle);
+    color: var(--muted);
+    white-space: nowrap;
+  }
+
+  .np-loading-tag {
+    font-size: 0.62rem;
+    font-weight: 600;
+    color: var(--accent);
+    white-space: nowrap;
   }
 
   .np-suite-pill {

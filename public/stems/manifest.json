@@ -1,0 +1,160 @@
+{
+  "engine": "layered-stems",
+  "format": "ogg",
+  "codec": "libvorbis",
+  "sampleRate": 32000,
+  "stems": [
+    "base",
+    "cello",
+    "violin",
+    "flute",
+    "horn",
+    "harp"
+  ],
+  "pieces": {
+    "morning_prelude": {
+      "id": "morning_prelude",
+      "title": "Prelude in C Major",
+      "composer": "J.S. Bach \u00b7 BWV 846",
+      "meter": "4/4",
+      "bars": 8,
+      "bpm": 80.0,
+      "durationSec": 24.0,
+      "samples": 768000,
+      "stems": {
+        "base": "stems/morning_prelude/base.ogg",
+        "cello": "stems/morning_prelude/cello.ogg",
+        "violin": "stems/morning_prelude/violin.ogg",
+        "flute": "stems/morning_prelude/flute.ogg",
+        "horn": "stems/morning_prelude/horn.ogg",
+        "harp": "stems/morning_prelude/harp.ogg"
+      }
+    },
+    "gymnopedie_drift": {
+      "id": "gymnopedie_drift",
+      "title": "Gymnop\u00e9die No. 1",
+      "composer": "Erik Satie",
+      "meter": "3/4",
+      "bars": 12,
+      "bpm": 72.0,
+      "durationSec": 30.0,
+      "samples": 960000,
+      "stems": {
+        "base": "stems/gymnopedie_drift/base.ogg",
+        "cello": "stems/gymnopedie_drift/cello.ogg",
+        "violin": "stems/gymnopedie_drift/violin.ogg",
+        "flute": "stems/gymnopedie_drift/flute.ogg",
+        "horn": "stems/gymnopedie_drift/horn.ogg",
+        "harp": "stems/gymnopedie_drift/harp.ogg"
+      }
+    },
+    "nocturne_velvet": {
+      "id": "nocturne_velvet",
+      "title": "Nocturne, Op. 9 No. 2",
+      "composer": "Fr\u00e9d\u00e9ric Chopin",
+      "meter": "12/8",
+      "bars": 8,
+      "bpm": 68.0,
+      "durationSec": 28.235281,
+      "samples": 903529,
+      "stems": {
+        "base": "stems/nocturne_velvet/base.ogg",
+        "cello": "stems/nocturne_velvet/cello.ogg",
+        "violin": "stems/nocturne_velvet/violin.ogg",
+        "flute": "stems/nocturne_velvet/flute.ogg",
+        "horn": "stems/nocturne_velvet/horn.ogg",
+        "harp": "stems/nocturne_velvet/harp.ogg"
+      }
+    },
+    "brandenburg_dialogue": {
+      "id": "brandenburg_dialogue",
+      "title": "Canon in D",
+      "composer": "Johann Pachelbel",
+      "meter": "4/4",
+      "bars": 8,
+      "bpm": 76.0,
+      "durationSec": 25.263156,
+      "samples": 808421,
+      "stems": {
+        "base": "stems/brandenburg_dialogue/base.ogg",
+        "cello": "stems/brandenburg_dialogue/cello.ogg",
+        "violin": "stems/brandenburg_dialogue/violin.ogg",
+        "flute": "stems/brandenburg_dialogue/flute.ogg",
+        "horn": "stems/brandenburg_dialogue/horn.ogg",
+        "harp": "stems/brandenburg_dialogue/harp.ogg"
+      }
+    },
+    "valse_triste": {
+      "id": "valse_triste",
+      "title": "Swan Lake Waltz",
+      "composer": "P.I. Tchaikovsky",
+      "meter": "3/4",
+      "bars": 16,
+      "bpm": 96.0,
+      "durationSec": 30.0,
+      "samples": 960000,
+      "stems": {
+        "base": "stems/valse_triste/base.ogg",
+        "cello": "stems/valse_triste/cello.ogg",
+        "violin": "stems/valse_triste/violin.ogg",
+        "flute": "stems/valse_triste/flute.ogg",
+        "horn": "stems/valse_triste/horn.ogg",
+        "harp": "stems/valse_triste/harp.ogg"
+      }
+    },
+    "glassworks_pulse": {
+      "id": "glassworks_pulse",
+      "title": "Moonlight Sonata, Mvt. I",
+      "composer": "L. van Beethoven",
+      "meter": "12/8",
+      "bars": 8,
+      "bpm": 62.0,
+      "durationSec": 30.96775,
+      "samples": 990968,
+      "stems": {
+        "base": "stems/glassworks_pulse/base.ogg",
+        "cello": "stems/glassworks_pulse/cello.ogg",
+        "violin": "stems/glassworks_pulse/violin.ogg",
+        "flute": "stems/glassworks_pulse/flute.ogg",
+        "horn": "stems/glassworks_pulse/horn.ogg",
+        "harp": "stems/glassworks_pulse/harp.ogg"
+      }
+    },
+    "pastoral_horizon": {
+      "id": "pastoral_horizon",
+      "title": "Morning Mood",
+      "composer": "Edvard Grieg",
+      "meter": "6/8",
+      "bars": 12,
+      "bpm": 84.0,
+      "durationSec": 25.714281,
+      "samples": 822857,
+      "stems": {
+        "base": "stems/pastoral_horizon/base.ogg",
+        "cello": "stems/pastoral_horizon/cello.ogg",
+        "violin": "stems/pastoral_horizon/violin.ogg",
+        "flute": "stems/pastoral_horizon/flute.ogg",
+        "horn": "stems/pastoral_horizon/horn.ogg",
+        "harp": "stems/pastoral_horizon/harp.ogg"
+      }
+    },
+    "midnight_fantasia": {
+      "id": "midnight_fantasia",
+      "title": "Clair de Lune",
+      "composer": "Claude Debussy",
+      "meter": "9/8",
+      "bars": 12,
+      "bpm": 66.0,
+      "durationSec": 32.727281,
+      "samples": 1047273,
+      "stems": {
+        "base": "stems/midnight_fantasia/base.ogg",
+        "cello": "stems/midnight_fantasia/cello.ogg",
+        "violin": "stems/midnight_fantasia/violin.ogg",
+        "flute": "stems/midnight_fantasia/flute.ogg",
+        "horn": "stems/midnight_fantasia/horn.ogg",
+        "harp": "stems/midnight_fantasia/harp.ogg"
+      }
+    }
+  }
+}
