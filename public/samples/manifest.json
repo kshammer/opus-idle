@@ -42,15 +42,15 @@
     {
       "file": "violin_g4.mp3",
       "rootMidi": 67,
-      "loopStartSec": 0.08,
-      "loopEndSec": 2.06,
+      "loopStartSec": 0.3303,
+      "loopEndSec": 2.04,
       "isLooping": true
     },
     {
       "file": "violin_e5.mp3",
       "rootMidi": 76,
-      "loopStartSec": 0.08,
-      "loopEndSec": 2.06,
+      "loopStartSec": 0.5145,
+      "loopEndSec": 2.04,
       "isLooping": true
     }
   ],

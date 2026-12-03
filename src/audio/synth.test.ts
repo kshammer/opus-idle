@@ -1576,16 +1576,16 @@ describe('Dual-Palette Routing (Acoustic Sampled vs Physical-Modeling Synth)', (
     const synthOscs = createdOscillators.slice(oscsBeforeSynth);
     const synthFilters = createdFilters.slice(filtersBeforeSynth);
 
-    // - Vibrato LFOs: 5.4 Hz for Cello & Violin + 5.0 Hz for Concert Flute
-    const lfo54 = synthOscs.filter((o) => Math.abs(o.freq - 5.4) < 1e-6);
+    // - Vibrato LFOs: 5.2 Hz for Cello + 5.0 Hz for Violin & Concert Flute
+    const lfo52 = synthOscs.filter((o) => Math.abs(o.freq - 5.2) < 1e-6);
     const lfo50 = synthOscs.filter((o) => Math.abs(o.freq - 5.0) < 1e-6);
-    expect(lfo54).toHaveLength(2);
-    expect(lfo50).toHaveLength(1);
+    expect(lfo52).toHaveLength(1);
+    expect(lfo50).toHaveLength(2);
 
-    // - Wooden body peaking filters (440 Hz Cello, 950 Hz Violin) + Flute breath bandpass (Q=4.2)
+    // - Wooden body peaking filters (440 Hz Cello, 680 Hz Violin) + Flute breath bandpass (Q=4.2)
     const peakingFilters = synthFilters.filter((f) => f.type === 'peaking');
     expect(peakingFilters).toHaveLength(2);
-    expect(peakingFilters.map((f) => f.frequency.value)).toEqual([440, 950]);
+    expect(peakingFilters.map((f) => f.frequency.value)).toEqual([440, 680]);
 
     const breathBandpass = synthFilters.filter(
       (f) => f.type === 'bandpass' && Math.abs(f.Q.value - 4.2) < 1e-6

@@ -115,9 +115,9 @@ EXTRACT_SPECS: List[ExtractSpec] = [
     ExtractSpec("cello", "cello_c3.mp3", 42, 48, 2.40, True, max_cutoff_hz=2600.0, min_cutoff_hz=1300.0, vibrato_cents=7.0, vibrato_hz=4.9, vibrato_delay_sec=0.35, fade_in_ms=12.0, fade_out_ms=260.0),
     ExtractSpec("cello", "cello_d4.mp3", 42, 62, 2.40, True, max_cutoff_hz=3100.0, min_cutoff_hz=1650.0, vibrato_cents=8.0, vibrato_hz=5.1, vibrato_delay_sec=0.32, fade_in_ms=12.0, fade_out_ms=260.0),
 
-    # Violin (GM 40) — 2 registers (G4, E5)
-    ExtractSpec("violin", "violin_g4.mp3", 40, 67, 2.30, True, max_cutoff_hz=4400.0, min_cutoff_hz=2800.0, vibrato_cents=9.0, vibrato_hz=5.3, vibrato_delay_sec=0.30, fade_in_ms=10.0, fade_out_ms=240.0),
-    ExtractSpec("violin", "violin_e5.mp3", 40, 76, 2.30, True, max_cutoff_hz=5000.0, min_cutoff_hz=3300.0, vibrato_cents=9.0, vibrato_hz=5.4, vibrato_delay_sec=0.28, fade_in_ms=10.0, fade_out_ms=240.0),
+    # Violin (GM 48 Strings CLP0 — 1.2s–2.0s real acoustic bowed string loops instead of GM 40's 31-sample single-cycle buzz)
+    ExtractSpec("violin", "violin_g4.mp3", 48, 67, 2.30, True, preferred_inst_substring="Strings CLP0", max_cutoff_hz=3600.0, min_cutoff_hz=2400.0, vibrato_cents=4.5, vibrato_hz=5.1, vibrato_delay_sec=0.35, fade_in_ms=26.0, fade_out_ms=260.0),
+    ExtractSpec("violin", "violin_e5.mp3", 48, 76, 2.30, True, preferred_inst_substring="Strings CLP0", max_cutoff_hz=4000.0, min_cutoff_hz=2700.0, vibrato_cents=4.5, vibrato_hz=5.2, vibrato_delay_sec=0.32, fade_in_ms=26.0, fade_out_ms=260.0),
 
     # Pizzicato Strings (GM 45) — 2 registers (C4, C5)
     ExtractSpec("pizzicato", "pizzicato_c4.mp3", 45, 60, 0.72, False, decay_tau_sec=0.22, max_cutoff_hz=3800.0, min_cutoff_hz=900.0, fade_in_ms=0.8, fade_out_ms=120.0),

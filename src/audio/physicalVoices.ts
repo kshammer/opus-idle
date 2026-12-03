@@ -404,27 +404,27 @@ export function playPhysicalBowedString(
   const peakGain = clampFinite(opts.gain, 0.002, 0.32, 0.12);
   const stopAt = now + attack + decay + 0.03;
 
-  // 3 detuned ensemble oscillators
+  // 3 detuned ensemble oscillators (silky triangle+sine lead + soft sawtooth bow shimmer on violin)
   const osc1 = ctx.createOscillator();
-  osc1.type = 'sawtooth';
-  osc1.frequency.setValueAtTime(clampFreq(baseFreq * (isCello ? 1.0 : 0.9975)), now);
+  osc1.type = isCello ? 'sawtooth' : 'triangle';
+  osc1.frequency.setValueAtTime(clampFreq(baseFreq * (isCello ? 1.0 : 1.0)), now);
 
   const osc2 = ctx.createOscillator();
   osc2.type = isCello ? 'triangle' : 'sawtooth';
-  osc2.frequency.setValueAtTime(clampFreq(baseFreq * (isCello ? 1.003 : 1.0025)), now);
+  osc2.frequency.setValueAtTime(clampFreq(baseFreq * (isCello ? 1.003 : 1.0022)), now);
 
   const osc3 = ctx.createOscillator();
-  osc3.type = isCello ? 'sine' : 'triangle';
-  osc3.frequency.setValueAtTime(clampFreq(baseFreq * (isCello ? 0.997 : 1.0)), now);
+  osc3.type = 'sine';
+  osc3.frequency.setValueAtTime(clampFreq(baseFreq * (isCello ? 0.997 : 0.9982)), now);
 
-  // Subtle delayed 5.4 Hz vibrato LFO (±5.5 - 7.2 cents)
+  // Subtle delayed vibrato LFO (gentle ±3.5 cents on violin, ±5.5 cents on cello)
   const lfo = ctx.createOscillator();
   lfo.type = 'sine';
-  lfo.frequency.setValueAtTime(5.4, now);
+  lfo.frequency.setValueAtTime(isCello ? 5.2 : 5.0, now);
 
   const lfoGain = ctx.createGain();
-  const vibratoDepthHz = baseFreq * (isCello ? 0.0032 : 0.0042);
-  const vibDelaySec = Math.min(0.28, attack + decay * 0.35);
+  const vibratoDepthHz = baseFreq * (isCello ? 0.0032 : 0.0021);
+  const vibDelaySec = Math.min(0.32, attack + decay * 0.38);
   lfoGain.gain.setValueAtTime(0.0001, now);
   safeLinearRamp(lfoGain.gain, vibratoDepthHz, now + vibDelaySec);
   lfo.connect(lfoGain);
@@ -432,21 +432,24 @@ export function playPhysicalBowedString(
   lfoGain.connect(osc2.frequency);
   lfoGain.connect(osc3.frequency);
 
-  // Sub-mix gains so sawtooth bows stay warm and silky
+  // Sub-mix gains so bowed strings stay warm and silky without sawtooth buzz
   const mix1 = ctx.createGain();
-  mix1.gain.setValueAtTime(isCello ? 0.28 : 0.34, now);
+  mix1.gain.setValueAtTime(isCello ? 0.28 : 0.48, now);
   const mix2 = ctx.createGain();
-  mix2.gain.setValueAtTime(isCello ? 0.44 : 0.32, now);
+  mix2.gain.setValueAtTime(isCello ? 0.44 : 0.16, now);
   const mix3 = ctx.createGain();
-  mix3.gain.setValueAtTime(isCello ? 0.42 : 0.44, now);
+  mix3.gain.setValueAtTime(isCello ? 0.42 : 0.38, now);
 
-  // Wooden body resonant peaking filter (440 Hz cello / 950 Hz violin)
+  // Wooden body resonant peaking filter (440 Hz cello / warm 680 Hz violin)
   const bodyFilter = ctx.createBiquadFilter();
   bodyFilter.type = 'peaking';
-  bodyFilter.frequency.setValueAtTime(isCello ? 440 : 950, now);
-  bodyFilter.Q.setValueAtTime(1.4, now);
+  bodyFilter.frequency.setValueAtTime(isCello ? 440 : 680, now);
+  bodyFilter.Q.setValueAtTime(isCello ? 1.4 : 1.1, now);
   if (bodyFilter.gain && typeof bodyFilter.gain.setValueAtTime === 'function') {
-    bodyFilter.gain.setValueAtTime(opts.articulation === 'con_sordino' ? 2.0 : 4.2, now);
+    bodyFilter.gain.setValueAtTime(
+      opts.articulation === 'con_sordino' ? 1.4 : isCello ? 3.8 : 1.8,
+      now
+    );
   }
 
   // Warm lowpass tone shaping

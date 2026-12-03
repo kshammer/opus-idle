@@ -1042,7 +1042,7 @@ export function createOrchestraSynth(options: SynthOptions = {}): OrchestraSynth
         gain:
           (articulation === 'pizzicato' ? 0.12 : articulation === 'con_sordino' ? 0.075 : 0.105) *
           gainScale,
-        attackSec: articulation === 'con_sordino' ? 0.065 : 0.032,
+        attackSec: articulation === 'con_sordino' ? 0.075 : 0.052,
         decaySec:
           articulation === 'pizzicato'
             ? Math.min(0.45, Math.max(0.09, decaySec * 0.42))
@@ -1050,7 +1050,7 @@ export function createOrchestraSynth(options: SynthOptions = {}): OrchestraSynth
               ? decaySec * 1.1
               : decaySec,
         cutoffHz:
-          (articulation === 'pizzicato' ? 2800 : articulation === 'con_sordino' ? 1150 : 1950) *
+          (articulation === 'pizzicato' ? 2800 : articulation === 'con_sordino' ? 1150 : 2200) *
           cutoffMult,
         pan: VOICE_PAN.violin,
         articulation,
@@ -1130,11 +1130,11 @@ export function createOrchestraSynth(options: SynthOptions = {}): OrchestraSynth
     const sampled = playSample({
       instrument: 'violin',
       midi,
-      gain: 0.25 * gainScale,
-      attackSec: 0.032,
-      sustainSec: Math.max(0.12, decaySec * 0.65),
-      releaseSec: Math.max(0.14, decaySec * 0.38),
-      cutoffHz: 5600 * cutoffMult,
+      gain: 0.22 * gainScale,
+      attackSec: 0.055,
+      sustainSec: Math.max(0.14, decaySec * 0.65),
+      releaseSec: Math.max(0.18, decaySec * 0.45),
+      cutoffHz: 3400 * cutoffMult,
       pan: VOICE_PAN.violin,
     });
     if (!sampled) {
