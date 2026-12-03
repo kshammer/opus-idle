@@ -1,7 +1,7 @@
 <script lang="ts">
   import { MAX_AD_BOOST_SEC } from '../engine/data';
   import { formatDuration } from '../engine/sim';
-  import type { GameState, ThemeMode } from '../engine/types';
+  import type { GameState, SoundPalette, ThemeMode } from '../engine/types';
   import type { MonetizationService } from '../services/monetization';
 
   interface Props {
@@ -13,6 +13,7 @@
     onPurchasePatron: () => void;
     onRestorePurchases: () => void;
     onToggleSound: () => void;
+    onSetSoundPalette: (palette: SoundPalette) => void;
     onToggleHaptics: () => void;
     onToggleNotifications: () => void;
     onSetTheme: (theme: ThemeMode) => void;
@@ -31,6 +32,7 @@
     onPurchasePatron,
     onRestorePurchases,
     onToggleSound,
+    onSetSoundPalette,
     onToggleHaptics,
     onToggleNotifications,
     onSetTheme,
@@ -121,7 +123,7 @@
       <div class="pref-row">
         <div>
           <div class="pref-name">Orchestra Audio</div>
-          <div class="muted-text pref-desc">Procedural Web Audio synthesizer</div>
+          <div class="muted-text pref-desc">Live concert audio playback</div>
         </div>
         <button
           type="button"
@@ -132,6 +134,35 @@
         >
           {gameState.soundEnabled ? 'On' : 'Muted'}
         </button>
+      </div>
+
+      <div class="pref-row">
+        <div>
+          <div class="pref-name">Sound Style</div>
+          <div class="muted-text pref-desc">Recorded orchestral samples or minimalist synth</div>
+        </div>
+        <div class="theme-pills" role="radiogroup" aria-label="Sound Style">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={gameState.soundPalette === 'acoustic'}
+            class="btn btn-sm"
+            class:btn-primary={gameState.soundPalette === 'acoustic'}
+            onclick={() => onSetSoundPalette('acoustic')}
+          >
+            Acoustic
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={gameState.soundPalette === 'synth'}
+            class="btn btn-sm"
+            class:btn-primary={gameState.soundPalette === 'synth'}
+            onclick={() => onSetSoundPalette('synth')}
+          >
+            Synth
+          </button>
+        </div>
       </div>
 
       <div class="pref-row">

@@ -2,6 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FORM_ORDER, HALLS, PIECES, PIECE_ORDER } from '../engine/data';
 import { createInitialState } from '../engine/sim';
 import {
+  createBreathNoiseBuffer,
+  playPhysicalBowedString,
+  playPhysicalFlute,
+  playPhysicalFrenchHorn,
+  playPhysicalHarp,
+  playPhysicalPiano,
+  playPhysicalTone,
+} from './physicalVoices';
+import {
   getPiecePianoEvent,
   getPieceSectionLabel,
   getPieceStepCount,
@@ -70,6 +79,7 @@ function createMockAudioContext(options: { includeSpatial?: boolean; includeSamp
     type: BiquadFilterType = 'lowpass';
     frequency = new MockAudioParam();
     Q = new MockAudioParam();
+    gain = new MockAudioParam();
   }
 
   class MockCompressorNode extends MockNode {
@@ -167,6 +177,7 @@ function createMockAudioContext(options: { includeSpatial?: boolean; includeSamp
   class MockAudioContext {
     state: AudioContextState = 'suspended';
     currentTime = 1.0;
+    sampleRate = 44100;
     destination = new MockNode();
 
     createGain = vi.fn(() => {
@@ -181,6 +192,7 @@ function createMockAudioContext(options: { includeSpatial?: boolean; includeSamp
     });
     createDynamicsCompressor = vi.fn(() => new MockCompressorNode());
     createOscillator = vi.fn(() => new MockOscillatorNode());
+    createBuffer?: (numChannels: number, length: number, sampleRate: number) => AudioBuffer;
     createBufferSource?: () => MockBufferSourceNode;
     decodeAudioData?: (data: ArrayBuffer) => Promise<AudioBuffer>;
     createStereoPanner?: () => MockStereoPannerNode;
@@ -200,6 +212,17 @@ function createMockAudioContext(options: { includeSpatial?: boolean; includeSamp
         });
       }
       if (includeSampler) {
+        this.createBuffer = vi.fn((numChannels: number, length: number, sampleRate: number) => {
+          const data = new Float32Array(length);
+          return {
+            duration: length / sampleRate,
+            length,
+            numberOfChannels: numChannels,
+            sampleRate,
+            getChannelData: () => data,
+            __isBreathNoise: true,
+          } as unknown as AudioBuffer;
+        });
         this.createBufferSource = vi.fn(() => new MockBufferSourceNode());
         this.decodeAudioData = vi.fn(async (buf: ArrayBuffer) => {
           const tag = new TextDecoder().decode(new Uint8Array(buf));
@@ -1437,5 +1460,511 @@ describe('Orchestra Synthesizer (Oscillator Fallback & Repertoire Contracts)', (
     const beforeCelloMuted = createdOscillators.length;
     synth.triggerStep(0, 0, mutedMetro);
     expect(createdOscillators.length - beforeCelloMuted).toBe(3); // piano(1) + cello(2), 0 metronome
+  });
+});
+
+describe('Dual-Palette Routing (Acoustic Sampled vs Physical-Modeling Synth)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('skips MP3 sample fetching when enabled in synth palette and lazily loads only when switched to acoustic', async () => {
+    const manifest = buildTestManifest();
+    const fetchMock = stubSampleFetch(manifest);
+    const { MockAudioContext } = createMockAudioContext({
+      includeSpatial: true,
+      includeSampler: true,
+    });
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    const sampler = createOrchestraSampler({ baseUrl: './samples' });
+    const synth = createOrchestraSynth({ sampler });
+
+    // Synth-only user: enabling & resuming audio in 'synth' palette never fetches MP3s
+    synth.setPalette('synth');
+    await synth.setEnabled(true);
+    await synth.suspend();
+    await synth.resume();
+
+    const state = createInitialState();
+    state.soundPalette = 'synth';
+    state.voices.cello = 1;
+    synth.triggerStep(0, 0, state);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(synth.getSampleStatus()).toBe('idle');
+
+    // Switching to 'acoustic' while enabled immediately kicks off lazy sample loading
+    synth.setPalette('acoustic');
+    await vi.waitFor(() => {
+      expect(synth.getSampleStatus()).toBe('ready');
+    });
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('switches cleanly between Acoustic samples and Physical-Modeling Synth without playing samples in Synth mode or leaking nodes', async () => {
+    const manifest = buildTestManifest();
+    stubSampleFetch(manifest);
+    const {
+      MockAudioContext,
+      createdOscillators,
+      createdOscNodes,
+      createdBufferSources,
+      createdGains,
+      createdFilters,
+      createdPanners,
+    } = createMockAudioContext({ includeSpatial: true, includeSampler: true });
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    const sampler = createOrchestraSampler({ baseUrl: './samples' });
+    const getZoneSpy = vi.spyOn(sampler, 'getZone');
+    const synth = createOrchestraSynth({ sampler });
+
+    await synth.setEnabled(true, 'acoustic');
+    await vi.waitFor(() => {
+      expect(synth.getSampleStatus()).toBe('ready');
+    });
+
+    const baseBusGains = createdGains.length;
+    const baseBusFilters = createdFilters.length;
+    const baseBusPanners = createdPanners.length;
+
+    const state = createInitialState();
+    state.hall = 'stone_vault';
+    state.voices = {
+      metronome: 1,
+      cello: 1,
+      violin: 1,
+      flute: 1,
+      horn: 1,
+      harp: 1,
+    };
+    state.unlockedChairs = ['contrabass', 'clarinet', 'celesta'];
+    state.activeChairs = ['contrabass', 'clarinet', 'celesta'];
+
+    // 1. Acoustic mode uses loaded AudioBufferSourceNode MP3 samples and zero oscillators
+    state.soundPalette = 'acoustic';
+    synth.triggerStep(0, 0, state);
+    expect(createdOscillators).toHaveLength(0);
+    expect(createdBufferSources).toHaveLength(9);
+    for (const src of createdBufferSources) {
+      expect((src.buffer as unknown as { __tag?: string }).__tag).toMatch(/\.mp3$/);
+    }
+
+    // 2. Switch to Synth mode even while samples are loaded: MUST bypass sampler completely!
+    getZoneSpy.mockClear();
+    const buffersBeforeSynth = createdBufferSources.length;
+    const oscsBeforeSynth = createdOscillators.length;
+    const filtersBeforeSynth = createdFilters.length;
+
+    state.soundPalette = 'synth';
+    synth.triggerStep(0, 0, state);
+
+    // Zero calls to sampler.getZone — zero MP3 samples played!
+    expect(getZoneSpy).not.toHaveBeenCalled();
+
+    // Only 1 BufferSource created in synth mode: Concert Flute's procedural 0.15s white-noise breath chiff!
+    const synthBuffers = createdBufferSources.slice(buffersBeforeSynth);
+    expect(synthBuffers).toHaveLength(1);
+    expect((synthBuffers[0].buffer as unknown as { __tag?: string }).__tag).toBeUndefined();
+    expect((synthBuffers[0].buffer as unknown as { __isBreathNoise?: boolean }).__isBreathNoise).toBe(
+      true
+    );
+    expect(synthBuffers[0].buffer!.length).toBe(Math.floor(44100 * 0.15));
+
+    // Verify physical-modeling topologies are active:
+    const synthOscs = createdOscillators.slice(oscsBeforeSynth);
+    const synthFilters = createdFilters.slice(filtersBeforeSynth);
+
+    // - Vibrato LFOs: 5.4 Hz for Cello & Violin + 5.0 Hz for Concert Flute
+    const lfo54 = synthOscs.filter((o) => Math.abs(o.freq - 5.4) < 1e-6);
+    const lfo50 = synthOscs.filter((o) => Math.abs(o.freq - 5.0) < 1e-6);
+    expect(lfo54).toHaveLength(2);
+    expect(lfo50).toHaveLength(1);
+
+    // - Wooden body peaking filters (440 Hz Cello, 950 Hz Violin) + Flute breath bandpass (Q=4.2)
+    const peakingFilters = synthFilters.filter((f) => f.type === 'peaking');
+    expect(peakingFilters).toHaveLength(2);
+    expect(peakingFilters.map((f) => f.frequency.value)).toEqual([440, 950]);
+
+    const breathBandpass = synthFilters.filter(
+      (f) => f.type === 'bandpass' && Math.abs(f.Q.value - 4.2) < 1e-6
+    );
+    expect(breathBandpass).toHaveLength(1);
+
+    // - French Horn 1:1 FM brass swell (2 identical-freq sine oscs: carrier + modulator)
+    const hornMidi = 55; // Bach Prelude G3 horn
+    const hornFreq = 440 * Math.pow(2, (hornMidi - 69) / 12);
+    const hornSines = synthOscs.filter(
+      (o) => o.type === 'sine' && Math.abs(o.freq - hornFreq) < 0.05
+    );
+    expect(hornSines.length).toBeGreaterThanOrEqual(2);
+
+    // - Step 1 in Synth mode triggers Chamber Piano (4 oscs: 2 detuned triangles + 2nd/3rd harmonics)
+    //   + Orchestral Harp (2 oscs: triangle + 2x sine shimmer) + Celesta (2 oscs)
+    const oscsBeforeHarpStep = createdOscillators.length;
+    synth.triggerStep(1, 0, state);
+    const harpStepOscs = createdOscillators.slice(oscsBeforeHarpStep);
+    expect(harpStepOscs).toHaveLength(8);
+    expect(getZoneSpy).not.toHaveBeenCalled();
+
+    // - Pizzicato & Con Sordino articulations in Synth mode
+    state.articulation = 'pizzicato';
+    synth.triggerStep(0, 0, state);
+    state.articulation = 'con_sordino';
+    const filtersBeforeSynthSord = createdFilters.length;
+    synth.triggerStep(0, 0, state);
+    const synthSordBandpass = createdFilters
+      .slice(filtersBeforeSynthSord)
+      .filter((f) => f.type === 'bandpass' && (Math.abs(f.Q.value - 2.4) < 1e-6 || Math.abs(f.Q.value - 2.6) < 1e-6));
+    expect(synthSordBandpass).toHaveLength(2);
+
+    // - Premiere chord & Etude cadence in Synth mode bypass sampler
+    const buffersBeforeChords = createdBufferSources.length;
+    synth.playPremiereChord('c_major', 'stone_vault');
+    synth.playEtudeCadence('c_major', 'stone_vault');
+    expect(createdBufferSources.length).toBe(buffersBeforeChords);
+    expect(getZoneSpy).not.toHaveBeenCalled();
+
+    // 3. Switch back to Acoustic mode -> resumes real sampled AudioBufferSourceNodes immediately!
+    state.soundPalette = 'acoustic';
+    state.articulation = 'arco';
+    const buffersBeforeBack = createdBufferSources.length;
+    const oscsBeforeBack = createdOscillators.length;
+    synth.triggerStep(0, 0, state);
+    expect(createdOscillators.length).toBe(oscsBeforeBack);
+    expect(createdBufferSources.length - buffersBeforeBack).toBe(9);
+    expect(getZoneSpy).toHaveBeenCalled();
+
+    // 4. Zero leaked audio nodes across BOTH palettes
+    for (const osc of createdOscNodes) {
+      expect(osc.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const rec of createdBufferSources) {
+      expect(rec.started).toBe(true);
+      expect(rec.stopped).toBe(true);
+      expect(rec.node.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const g of createdGains.slice(baseBusGains)) {
+      expect(g.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const f of createdFilters.slice(baseBusFilters)) {
+      expect(f.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const p of createdPanners.slice(baseBusPanners)) {
+      expect(p.disconnect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('plays all 8 classical masterpieces cleanly across 16 bars in BOTH Acoustic (sampled) and Synth (physical) palettes with 0 errors and 0 leaked nodes', async () => {
+    const manifest = buildTestManifest();
+    stubSampleFetch(manifest);
+    const {
+      MockAudioContext,
+      createdOscillators,
+      createdOscNodes,
+      createdBufferSources,
+      createdGains,
+      createdFilters,
+      createdPanners,
+    } = createMockAudioContext({ includeSpatial: true, includeSampler: true });
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    const sampler = createOrchestraSampler({ baseUrl: './samples' });
+    const synth = createOrchestraSynth({ sampler });
+    await synth.setEnabled(true, 'acoustic');
+    await vi.waitFor(() => {
+      expect(synth.getSampleStatus()).toBe('ready');
+    });
+
+    const baseBusGains = createdGains.length;
+    const baseBusFilters = createdFilters.length;
+    const baseBusPanners = createdPanners.length;
+
+    for (const palette of ['acoustic', 'synth'] as const) {
+      const fingerprints = new Map<string, string>();
+      for (const pieceId of PIECE_ORDER) {
+        const state = createInitialState();
+        state.soundPalette = palette;
+        state.unlockedPieces = [...PIECE_ORDER];
+        state.piece = pieceId;
+        state.voices = {
+          metronome: 1,
+          cello: 1,
+          violin: 1,
+          flute: 1,
+          horn: 1,
+          harp: 1,
+        };
+        state.unlockedChairs = ['contrabass', 'clarinet', 'celesta'];
+        state.activeChairs = ['contrabass', 'clarinet', 'celesta'];
+
+        const stepsPerBar = getPieceStepCount(pieceId);
+        const events: string[] = [];
+
+        for (let m = 0; m < 16; m++) {
+          for (let s = 0; s < stepsPerBar; s++) {
+            const oscBefore = createdOscillators.length;
+            const bufBefore = createdBufferSources.length;
+            expect(() => synth.triggerStep(s, m, state)).not.toThrow();
+
+            if (palette === 'acoustic') {
+              expect(createdOscillators.length).toBe(oscBefore);
+              const addedBufs = createdBufferSources.slice(bufBefore);
+              if (addedBufs.length > 0) {
+                for (const b of addedBufs) {
+                  expect(Number.isFinite(b.playbackRate)).toBe(true);
+                  expect(b.playbackRate).toBeGreaterThanOrEqual(0.125);
+                  expect(b.playbackRate).toBeLessThanOrEqual(4.0);
+                }
+                events.push(
+                  `${m}:${s}:${addedBufs.map((b) => `${(b.buffer as unknown as { __tag: string }).__tag}@${b.playbackRate.toFixed(2)}`).join(',')}`
+                );
+              }
+            } else {
+              const addedOscs = createdOscillators.slice(oscBefore);
+              const addedBufs = createdBufferSources.slice(bufBefore);
+              for (const b of addedBufs) {
+                // Only procedural breath-noise buffers allowed in synth mode (never MP3 samples)
+                expect((b.buffer as unknown as { __tag?: string }).__tag).toBeUndefined();
+              }
+              if (addedOscs.length > 0) {
+                for (const o of addedOscs) {
+                  expect(Number.isFinite(o.freq)).toBe(true);
+                  expect(o.freq).toBeGreaterThan(0);
+                }
+                events.push(`${m}:${s}:${addedOscs.map((o) => Math.round(o.freq)).join(',')}`);
+              }
+            }
+          }
+        }
+
+        expect(events.length).toBeGreaterThan(30);
+        fingerprints.set(pieceId, events.join('|'));
+      }
+      expect(new Set(fingerprints.values()).size).toBe(PIECE_ORDER.length);
+    }
+
+    // Zero leaked nodes across the entire 8 pieces x 16 bars x 2 palettes run
+    for (const osc of createdOscNodes) {
+      expect(osc.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const rec of createdBufferSources) {
+      expect(rec.node.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const g of createdGains.slice(baseBusGains)) {
+      expect(g.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const f of createdFilters.slice(baseBusFilters)) {
+      expect(f.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const p of createdPanners.slice(baseBusPanners)) {
+      expect(p.disconnect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('guards all physicalVoices helpers against NaN, Infinity, and non-positive AudioParam values and keeps FM bloom times strictly ordered', async () => {
+    const {
+      MockAudioContext,
+      createdOscNodes,
+      createdBufferSources,
+      createdGains,
+      createdFilters,
+      createdPanners,
+    } = createMockAudioContext({ includeSpatial: true, includeSampler: true });
+
+    const ctx = new MockAudioContext();
+    await ctx.resume();
+    const audioCtx = ctx as unknown as AudioContext;
+    const dryBus = audioCtx.createGain();
+    const reverbSend = audioCtx.createGain();
+    const breathNoiseBuffer = createBreathNoiseBuffer(audioCtx);
+    const target = {
+      ctx: audioCtx,
+      dryBus,
+      reverbSend,
+      stereoWidth: Number.NaN,
+      breathNoiseBuffer,
+    };
+
+    const baseGains = createdGains.length;
+    const baseFilters = createdFilters.length;
+    const basePanners = createdPanners.length;
+
+    // 1. All 6 helpers called with pathological NaN / Infinity / <= 0 inputs
+    expect(() =>
+      playPhysicalTone(target, {
+        freq: 440,
+        type: 'triangle',
+        gain: Number.NaN,
+        attackSec: -5,
+        decaySec: Number.POSITIVE_INFINITY,
+        cutoffHz: Number.NaN,
+        cutoffEndHz: -10,
+        q: Number.POSITIVE_INFINITY,
+        pan: Number.NaN,
+        startOffsetSec: Number.NEGATIVE_INFINITY,
+        pitchStartRatio: 1.05,
+        pitchDropSec: Number.NaN,
+      })
+    ).not.toThrow();
+
+    expect(() =>
+      playPhysicalPiano(target, {
+        freq: 261.63,
+        gain: Number.NEGATIVE_INFINITY,
+        decaySec: Number.NaN,
+        cutoffMult: Number.POSITIVE_INFINITY,
+        pan: Number.NaN,
+        startOffsetSec: Number.NaN,
+      })
+    ).not.toThrow();
+
+    for (const articulation of ['arco', 'pizzicato', 'con_sordino'] as const) {
+      expect(() =>
+        playPhysicalBowedString(target, {
+          instrument: 'cello',
+          freq: 130.81,
+          gain: Number.NaN,
+          attackSec: Number.NEGATIVE_INFINITY,
+          decaySec: 0,
+          cutoffHz: Number.NaN,
+          pan: Number.POSITIVE_INFINITY,
+          articulation,
+        })
+      ).not.toThrow();
+    }
+
+    expect(() =>
+      playPhysicalFlute(target, {
+        freq: 523.25,
+        gain: -1,
+        attackSec: Number.NaN,
+        decaySec: Number.POSITIVE_INFINITY,
+        cutoffHz: -500,
+        cutoffEndHz: 0,
+        pan: Number.NaN,
+        articulation: 'arco',
+      })
+    ).not.toThrow();
+
+    // French Horn with huge attack & tiny decay to verify bloomAt < endAt ordering and Q clamping
+    const gainsBeforeHorn = createdGains.length;
+    const filtersBeforeHorn = createdFilters.length;
+    expect(() =>
+      playPhysicalFrenchHorn(target, {
+        freq: 220,
+        gain: Number.NaN,
+        attackSec: 2.5,
+        decaySec: 0.08,
+        cutoffHz: Number.NaN,
+        cutoffEndHz: Number.NEGATIVE_INFINITY,
+        q: Number.POSITIVE_INFINITY,
+        pan: Number.NaN,
+        articulation: 'arco',
+      })
+    ).not.toThrow();
+
+    const hornFilter = createdFilters[filtersBeforeHorn];
+    expect(hornFilter.Q.value).toBeGreaterThanOrEqual(0.5);
+    expect(hornFilter.Q.value).toBeLessThanOrEqual(6.0);
+
+    const hornModGain = createdGains[gainsBeforeHorn];
+    const [[, modStartTime]] = hornModGain.gain.setValueAtTime.mock.calls as Array<[number, number]>;
+    const [[, bloomTime]] = hornModGain.gain.linearRampToValueAtTime.mock.calls as Array<
+      [number, number]
+    >;
+    const [[, tailTime]] = hornModGain.gain.exponentialRampToValueAtTime.mock.calls as Array<
+      [number, number]
+    >;
+    expect(bloomTime).toBeGreaterThan(modStartTime);
+    expect(bloomTime).toBeLessThan(tailTime);
+
+    expect(() =>
+      playPhysicalHarp(target, {
+        freq: 392,
+        gain: 0,
+        decaySec: Number.NaN,
+        cutoffMult: Number.NaN,
+        pan: Number.NEGATIVE_INFINITY,
+        articulation: 'arco',
+      })
+    ).not.toThrow();
+
+    // Verify ZERO NaN/Infinity reached ANY AudioParam, and ZERO <= 0 reached exponentialRampToValueAtTime
+    const checkParam = (
+      param: {
+        setValueAtTime: ReturnType<typeof vi.fn>;
+        linearRampToValueAtTime: ReturnType<typeof vi.fn>;
+        exponentialRampToValueAtTime: ReturnType<typeof vi.fn>;
+      },
+      allowNonPositive = true
+    ) => {
+      for (const [val, time] of param.setValueAtTime.mock.calls as Array<[number, number]>) {
+        expect(Number.isFinite(val)).toBe(true);
+        expect(Number.isFinite(time)).toBe(true);
+        if (!allowNonPositive) expect(val).toBeGreaterThan(0);
+      }
+      for (const [val, time] of param.linearRampToValueAtTime.mock.calls as Array<
+        [number, number]
+      >) {
+        expect(Number.isFinite(val)).toBe(true);
+        expect(Number.isFinite(time)).toBe(true);
+      }
+      for (const [val, time] of param.exponentialRampToValueAtTime.mock.calls as Array<
+        [number, number]
+      >) {
+        expect(Number.isFinite(val)).toBe(true);
+        expect(Number.isFinite(time)).toBe(true);
+        expect(val).toBeGreaterThan(0);
+      }
+    };
+
+    for (const osc of createdOscNodes) {
+      checkParam(osc.frequency, false);
+      expect(osc.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const g of createdGains.slice(baseGains)) {
+      checkParam(g.gain);
+      expect(g.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const f of createdFilters.slice(baseFilters)) {
+      checkParam(f.frequency, false);
+      checkParam(f.Q, false);
+      checkParam(f.gain);
+      expect(f.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const p of createdPanners.slice(basePanners)) {
+      checkParam(p.pan);
+      expect(p.disconnect).toHaveBeenCalledTimes(1);
+    }
+    for (const src of createdBufferSources) {
+      expect(src.node.disconnect).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('does not fetch acoustic MP3 samples when muting & resetting from active synth mode', async () => {
+    const manifest = buildTestManifest();
+    const fetchMock = stubSampleFetch(manifest);
+    const { MockAudioContext } = createMockAudioContext({
+      includeSpatial: true,
+      includeSampler: true,
+    });
+    vi.stubGlobal('window', { AudioContext: MockAudioContext });
+
+    const sampler = createOrchestraSampler({ baseUrl: './samples' });
+    const synth = createOrchestraSynth({ sampler });
+
+    // Start in active synth mode
+    synth.setPalette('synth');
+    await synth.setEnabled(true, 'synth');
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    // Reset sequence: mute with fresh acoustic palette first, then sync palette
+    await synth.setEnabled(false, 'acoustic');
+    synth.setPalette('acoustic');
+    expect(synth.isEnabled()).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(synth.getSampleStatus()).toBe('idle');
   });
 });

@@ -36,6 +36,7 @@
     setMetronomeClickMuted,
     setMode,
     setPiece,
+    setSoundPalette,
     setTempo,
     simulateOffline,
     tick,
@@ -59,6 +60,7 @@
     OfflineSummary,
     PieceId,
     PremiereResult,
+    SoundPalette,
     ThemeMode,
     UpgradeId,
     VoiceId,
@@ -129,7 +131,7 @@
 
     const unlockAudioOnFirstGesture = () => {
       if (gameState.soundEnabled && !synth.isEnabled()) {
-        void synth.setEnabled(true);
+        void synth.setEnabled(true, gameState.soundPalette);
       } else if (gameState.soundEnabled) {
         void synth.resume();
       }
@@ -211,6 +213,7 @@
       }
       gameState = initial;
       synth.setHall(initial.hall);
+      synth.setPalette(initial.soundPalette);
       loaded = true;
       if (document.visibilityState === 'hidden') {
         lastHiddenAtMs = Date.now();
@@ -403,7 +406,17 @@
   async function handleToggleSound(): Promise<void> {
     const next = !gameState.soundEnabled;
     gameState.soundEnabled = next;
-    await synth.setEnabled(next);
+    await synth.setEnabled(next, gameState.soundPalette);
+    void tapHaptic(gameState.hapticsEnabled);
+    persistNow();
+  }
+
+  function handleSetSoundPalette(palette: SoundPalette): void {
+    setSoundPalette(gameState, palette);
+    synth.setPalette(gameState.soundPalette);
+    if (gameState.soundEnabled && !synth.isEnabled()) {
+      void synth.setEnabled(true, gameState.soundPalette);
+    }
     void tapHaptic(gameState.hapticsEnabled);
     persistNow();
   }
@@ -441,7 +454,7 @@
 
   async function handleSelectIntroAudio(enabled: boolean): Promise<void> {
     gameState.soundEnabled = enabled;
-    await synth.setEnabled(enabled);
+    await synth.setEnabled(enabled, gameState.soundPalette);
     if (enabled) {
       synth.playEtudeCadence(gameState.mode, gameState.hall);
     }
@@ -511,14 +524,15 @@
     const fresh = createInitialState();
     fresh.soundEnabled = false;
     gameState = fresh;
+    await synth.setEnabled(false, fresh.soundPalette);
     synth.setHall(fresh.hall);
+    synth.setPalette(fresh.soundPalette);
     timeScale = 1;
     currentStep = 0;
     currentMeasure = 0;
     offlineSummary = null;
     premiereResult = null;
     repertoireOpen = false;
-    await synth.setEnabled(false);
     await cancelMasteryReminder();
     await saveGameState(gameState);
     showStatus('Save data reset.');
@@ -566,6 +580,8 @@
       {gameState}
       {currentMeasure}
       {sampleStatus}
+      soundPalette={gameState.soundPalette}
+      soundEnabled={gameState.soundEnabled}
       onPrevPiece={() => handleCyclePiece(-1)}
       onNextPiece={() => handleCyclePiece(1)}
       onOpenRepertoire={() => (repertoireOpen = true)}
@@ -631,6 +647,7 @@
         onPurchasePatron={handlePurchasePatron}
         onRestorePurchases={handleRestorePurchases}
         onToggleSound={handleToggleSound}
+        onSetSoundPalette={handleSetSoundPalette}
         onToggleHaptics={handleToggleHaptics}
         onToggleNotifications={handleToggleNotifications}
         onSetTheme={handleSetTheme}
@@ -722,6 +739,7 @@
       onUnlockPiece={handleUnlockPiece}
       onToggleAutoSuite={handleToggleAutoSuite}
       onToggleMetronomeMute={handleToggleMetronomeMute}
+      onSetSoundPalette={handleSetSoundPalette}
       onDismiss={() => (repertoireOpen = false)}
     />
   {/if}

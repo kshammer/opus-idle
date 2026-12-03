@@ -2,12 +2,14 @@
   import { getPieceSectionLabel } from '../audio/repertoire';
   import type { SamplerLoadState } from '../audio/sampler';
   import { PIECES, PIECE_ORDER } from '../engine/data';
-  import type { GameState } from '../engine/types';
+  import type { GameState, SoundPalette } from '../engine/types';
 
   interface Props {
     gameState: GameState;
     currentMeasure: number;
     sampleStatus?: SamplerLoadState;
+    soundPalette?: SoundPalette;
+    soundEnabled?: boolean;
     onPrevPiece: () => void;
     onNextPiece: () => void;
     onOpenRepertoire: () => void;
@@ -18,6 +20,8 @@
     gameState,
     currentMeasure,
     sampleStatus = 'idle',
+    soundPalette,
+    soundEnabled,
     onPrevPiece,
     onNextPiece,
     onOpenRepertoire,
@@ -29,6 +33,11 @@
   let sectionLabel = $derived(getPieceSectionLabel(pieceDef.id, currentMeasure));
   let unlockedCount = $derived(gameState.unlockedPieces.length);
   let totalCount = PIECE_ORDER.length;
+  let activePalette = $derived(soundPalette ?? gameState.soundPalette);
+  let isSoundEnabled = $derived(soundEnabled ?? gameState.soundEnabled);
+  let showLoading = $derived(
+    activePalette === 'acoustic' && sampleStatus === 'loading' && isSoundEnabled
+  );
 </script>
 
 <section class="card now-playing-bar" aria-label="Concert Program">
@@ -52,6 +61,9 @@
       <div class="np-title-row">
         <span class="serif np-title">{pieceDef.title}</span>
         <span class="np-meter tabular">{meterLabel}</span>
+        {#if showLoading}
+          <span class="np-loading-tag" aria-live="polite">Loading…</span>
+        {/if}
       </div>
       <span class="muted-text np-meta tabular">
         {pieceDef.subtitle} · {sectionLabel} · {unlockedCount}/{totalCount}
@@ -72,29 +84,20 @@
       type="button"
       role="switch"
       aria-checked={gameState.autoSuite}
-      aria-label="Toggle Auto-Suite concert cycle"
+      aria-label="Auto-play next piece every 16 bars"
+      title="Auto-play next piece every 16 bars"
       class="np-suite-pill"
       class:active={gameState.autoSuite}
       onclick={onToggleAutoSuite}
     >
-      Suite
+      Auto
     </button>
-  </div>
-
-  <div class="np-engine-row">
-    <span class="np-engine-pill">Engine: Sampled Orchestra</span>
-    {#if sampleStatus === 'loading'}
-      <span class="np-loading-tag" aria-live="polite">Loading samples…</span>
-    {/if}
   </div>
 </section>
 
 <style>
   .now-playing-bar {
     padding: 7px 9px;
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
   }
 
   .np-main-row {
@@ -103,26 +106,8 @@
     gap: 6px;
   }
 
-  .np-engine-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    padding: 0 2px;
-  }
-
-  .np-engine-pill {
-    font-size: 0.62rem;
-    font-weight: 600;
-    letter-spacing: 0.02em;
-    padding: 1px 6px;
-    border-radius: 999px;
-    border: 1px solid var(--border);
-    background-color: var(--card-subtle);
-    color: var(--muted);
-  }
-
   .np-loading-tag {
+    flex-shrink: 0;
     font-size: 0.62rem;
     font-weight: 500;
     color: var(--muted);

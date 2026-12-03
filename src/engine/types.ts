@@ -42,6 +42,8 @@ export type UpgradeId =
 
 export type ThemeMode = 'ivory' | 'concert';
 
+export type SoundPalette = 'acoustic' | 'synth';
+
 export interface FirstStepsProgress {
   hiredCello: boolean;
   tunedTempo: boolean;
@@ -208,6 +210,7 @@ export interface GameState {
   lastSavedAt: number;
   theme: ThemeMode;
   soundEnabled: boolean;
+  soundPalette: SoundPalette;
   notificationsEnabled: boolean;
   hapticsEnabled: boolean;
   patronUnlocked: boolean;

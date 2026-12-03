@@ -1,7 +1,7 @@
 <script lang="ts">
   import { PIECES, PIECE_ORDER } from '../engine/data';
   import { formatNumber } from '../engine/sim';
-  import type { GameState, Metrics, PieceId } from '../engine/types';
+  import type { GameState, Metrics, PieceId, SoundPalette } from '../engine/types';
 
   interface Props {
     gameState: GameState;
@@ -10,6 +10,7 @@
     onUnlockPiece: (pieceId: PieceId) => void;
     onToggleAutoSuite: () => void;
     onToggleMetronomeMute: () => void;
+    onSetSoundPalette: (palette: SoundPalette) => void;
     onDismiss: () => void;
   }
 
@@ -20,6 +21,7 @@
     onUnlockPiece,
     onToggleAutoSuite,
     onToggleMetronomeMute,
+    onSetSoundPalette,
     onDismiss,
   }: Props = $props();
 
@@ -61,20 +63,51 @@
     <div class="rep-controls">
       <div class="control-row">
         <div class="control-copy">
-          <span class="control-title">Auto-Suite</span>
-          <span class="muted-text control-desc">Cycle through unlocked pieces every 16 bars</span>
+          <span class="control-title">Auto-Play Playlist</span>
+          <span class="muted-text control-desc">Automatically advance to the next unlocked piece every 16 bars</span>
         </div>
         <button
           type="button"
           role="switch"
           aria-checked={gameState.autoSuite}
-          aria-label="Toggle Auto-Suite"
+          aria-label="Toggle Auto-Play Playlist"
           class="btn btn-sm rep-switch"
           class:active={gameState.autoSuite}
           onclick={onToggleAutoSuite}
         >
           {gameState.autoSuite ? 'On' : 'Off'}
         </button>
+      </div>
+
+      <div class="control-divider"></div>
+
+      <div class="control-row">
+        <div class="control-copy">
+          <span class="control-title">Sound Style</span>
+          <span class="muted-text control-desc">Recorded orchestral samples or minimalist synth</span>
+        </div>
+        <div class="rep-segmented" role="radiogroup" aria-label="Sound Style">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={gameState.soundPalette === 'acoustic'}
+            class="rep-seg-btn"
+            class:active={gameState.soundPalette === 'acoustic'}
+            onclick={() => onSetSoundPalette('acoustic')}
+          >
+            Acoustic
+          </button>
+          <button
+            type="button"
+            role="radio"
+            aria-checked={gameState.soundPalette === 'synth'}
+            class="rep-seg-btn"
+            class:active={gameState.soundPalette === 'synth'}
+            onclick={() => onSetSoundPalette('synth')}
+          >
+            Synth
+          </button>
+        </div>
       </div>
 
       <div class="control-divider"></div>
@@ -250,6 +283,32 @@
   }
 
   .rep-switch.active {
+    border-color: var(--accent);
+    background-color: var(--accent-soft);
+    color: var(--accent);
+  }
+
+  .rep-segmented {
+    flex-shrink: 0;
+    display: inline-flex;
+    padding: 2px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background-color: var(--card);
+    gap: 2px;
+  }
+
+  .rep-seg-btn {
+    min-height: 28px;
+    padding: 4px 9px;
+    border-radius: 7px;
+    border: 1px solid transparent;
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  .rep-seg-btn.active {
     border-color: var(--accent);
     background-color: var(--accent-soft);
     color: var(--accent);

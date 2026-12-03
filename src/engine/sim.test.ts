@@ -54,6 +54,7 @@ import {
   normalizeActiveChairs,
   normalizeActiveMotif,
   normalizeCompletedEtudes,
+  normalizeSoundPalette,
   normalizeUnlockedArticulations,
   normalizeUnlockedChairs,
   normalizeUnlockedForms,
@@ -70,6 +71,7 @@ import {
   setMetronomeClickMuted,
   setMode,
   setPiece,
+  setSoundPalette,
   setTempo,
   simulateOffline,
   tick,
@@ -1931,5 +1933,62 @@ describe('Opus Simulation Engine', () => {
       tunedTempo: true,
       exploredMusic: true,
     });
+  });
+
+  it('defaults soundPalette to acoustic, supports switching, preserves across Premiere, and migrates legacy saves', () => {
+    const state = createInitialState();
+    expect(state.soundPalette).toBe('acoustic');
+
+    expect(normalizeSoundPalette('acoustic')).toBe('acoustic');
+    expect(normalizeSoundPalette('synth')).toBe('synth');
+    expect(normalizeSoundPalette('8bit')).toBe('acoustic');
+    expect(normalizeSoundPalette(null)).toBe('acoustic');
+    expect(normalizeSoundPalette(42)).toBe('acoustic');
+
+    setSoundPalette(state, 'synth');
+    expect(state.soundPalette).toBe('synth');
+
+    // Invalid runtime values are ignored cleanly
+    // @ts-expect-error verifying runtime guard against invalid soundPalette
+    setSoundPalette(state, 'chiptune');
+    expect(state.soundPalette).toBe('synth');
+
+    // Premiere preserves soundPalette selection
+    state.mastery = 100;
+    const premResult = premiere(state);
+    expect(premResult).not.toBeNull();
+    expect(state.soundPalette).toBe('synth');
+
+    // Round-trip serialization preserves 'synth'
+    const roundTripSynth = deserializeState(serializeState(state, 40_000), 40_000);
+    expect(roundTripSynth.soundPalette).toBe('synth');
+
+    setSoundPalette(state, 'acoustic');
+    expect(state.soundPalette).toBe('acoustic');
+    const roundTripAcoustic = deserializeState(serializeState(state, 41_000), 41_000);
+    expect(roundTripAcoustic.soundPalette).toBe('acoustic');
+
+    // Legacy v1 save without soundPalette defaults cleanly to 'acoustic'
+    const legacy = deserializeState(
+      JSON.stringify({
+        schemaVersion: 1,
+        lastSavedAt: 12345,
+        soundEnabled: true,
+        resonance: 250,
+      }),
+      50_000
+    );
+    expect(legacy.soundPalette).toBe('acoustic');
+    expect(legacy.soundEnabled).toBe(true);
+
+    // Dirty soundPalette in JSON sanitizes cleanly to 'acoustic'
+    const dirty = deserializeState(
+      JSON.stringify({
+        schemaVersion: 1,
+        soundPalette: 'invalid_engine',
+      }),
+      50_000
+    );
+    expect(dirty.soundPalette).toBe('acoustic');
   });
 });

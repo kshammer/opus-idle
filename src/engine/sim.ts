@@ -47,6 +47,7 @@ import type {
   OfflineSummary,
   PieceId,
   PremiereResult,
+  SoundPalette,
   ThemeMode,
   UpgradeId,
   VoiceId,
@@ -150,6 +151,10 @@ function normalizeUpgrades(raw: unknown): Record<UpgradeId, number> {
     }
   }
   return upgrades;
+}
+
+export function normalizeSoundPalette(raw: unknown): SoundPalette {
+  return raw === 'synth' ? 'synth' : 'acoustic';
 }
 
 export function normalizeUnlockedHalls(raw: unknown): HallId[] {
@@ -296,6 +301,7 @@ export function createInitialState(nowMs = Date.now()): GameState {
     lastSavedAt: safeNow,
     theme: 'ivory',
     soundEnabled: false,
+    soundPalette: 'acoustic',
     notificationsEnabled: false,
     hapticsEnabled: true,
     patronUnlocked: false,
@@ -606,6 +612,11 @@ export function setAutoSuite(state: GameState, on: boolean): void {
 
 export function setMetronomeClickMuted(state: GameState, muted: boolean): void {
   state.metronomeClickMuted = Boolean(muted);
+}
+
+export function setSoundPalette(state: GameState, palette: SoundPalette): void {
+  if (palette !== 'acoustic' && palette !== 'synth') return;
+  state.soundPalette = palette;
 }
 
 export function grantRewardedBoost(
@@ -1107,6 +1118,7 @@ export function premiere(state: GameState): PremiereResult | null {
   state.autoSuite = typeof state.autoSuite === 'boolean' ? state.autoSuite : true;
   state.metronomeClickMuted =
     typeof state.metronomeClickMuted === 'boolean' ? state.metronomeClickMuted : false;
+  state.soundPalette = normalizeSoundPalette(state.soundPalette);
   state.introCompleted = true;
   state.firstStepsDismissed = true;
   const progress = ensureFirstStepsProgress(state);
@@ -1156,6 +1168,7 @@ export function serializeState(state: GameState, nowMs = Date.now()): string {
   const autoSuite = typeof state.autoSuite === 'boolean' ? state.autoSuite : true;
   const metronomeClickMuted =
     typeof state.metronomeClickMuted === 'boolean' ? state.metronomeClickMuted : false;
+  const soundPalette = normalizeSoundPalette(state.soundPalette);
   const rawProgress =
     state.firstStepsProgress && typeof state.firstStepsProgress === 'object'
       ? state.firstStepsProgress
@@ -1170,6 +1183,7 @@ export function serializeState(state: GameState, nowMs = Date.now()): string {
     ...state,
     schemaVersion: 1,
     lastSavedAt: safeNow,
+    soundPalette,
     introCompleted: Boolean(state.introCompleted),
     firstStepsDismissed: Boolean(state.firstStepsDismissed),
     firstStepsProgress,
@@ -1212,6 +1226,7 @@ export function deserializeState(raw: string | null, nowMs = Date.now()): GameSt
 
   const obj = parsed as Record<string, unknown>;
   const theme: ThemeMode = obj.theme === 'concert' ? 'concert' : 'ivory';
+  const soundPalette: SoundPalette = normalizeSoundPalette(obj.soundPalette);
   const mode: ModeId =
     typeof obj.mode === 'string' && MODE_ORDER.includes(obj.mode as ModeId)
       ? (obj.mode as ModeId)
@@ -1310,6 +1325,7 @@ export function deserializeState(raw: string | null, nowMs = Date.now()): GameSt
     lastSavedAt,
     theme,
     soundEnabled: typeof obj.soundEnabled === 'boolean' ? obj.soundEnabled : defaults.soundEnabled,
+    soundPalette,
     notificationsEnabled:
       typeof obj.notificationsEnabled === 'boolean'
         ? obj.notificationsEnabled
